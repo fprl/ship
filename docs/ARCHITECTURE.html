@@ -121,7 +121,7 @@ footer{padding:60px 0 0;border-top:1px solid var(--border);color:var(--faint);fo
     <a href="#box-config"><span class="toc-n">18</span><span>Box configuration</span></a>
     <a href="#commands"><span class="toc-n">19</span><span>The command language</span></a>
     <a href="#build"><span class="toc-n">20</span><span>What to build</span></a>
-    <a href="#proof"><span class="toc-n">21</span><span>What must be proven</span></a>
+    <a href="#proof"><span class="toc-n">21</span><span>Proof gates</span></a>
     <a href="#invariants"><span class="toc-n">22</span><span>Invariants and refusals</span></a>
     <a href="#open"><span class="toc-n">23</span><span>Decisions and gates</span></a>
     <a href="#handoff"><span class="toc-n">24</span><span>Handoff for the next agent</span></a>
@@ -132,9 +132,9 @@ footer{padding:60px 0 0;border-top:1px solid var(--border);color:var(--faint);fo
 <main>
 <header class="hero">
   <div class="status-row">
-    <span class="pill blue">Clean-slate architecture</span>
+    <span class="pill blue">Architecture companion</span>
     <span class="pill">Written 2026-08-03</span>
-    <span class="pill green">Name deliberately omitted</span>
+    <span class="pill green">Specification promoted</span>
   </div>
   <div class="kicker">Ship — deployment for humans and agents</div>
   <h1>One box.<br>Four nouns.<br>No control-plane theatre.</h1>
@@ -247,13 +247,13 @@ $ ship version list
 <section id="manifest">
   <div class="section-head"><div class="section-number">05</div><div>
     <h2>The App manifest</h2>
-    <p class="section-intro">The Dockerfile owns the container interior. The manifest owns application topology on the box. The example filename is deliberately generic because the product has no name yet.</p>
+    <p class="section-intro">The Dockerfile owns the container interior. The canonical <code>app.toml</code> owns application topology on the box.</p>
   </div></div>
   <div class="grid-2">
     <div class="card"><span class="label">Dockerfile owns</span><ul><li>runtime and packages</li><li>build steps and application files</li><li>filesystem inside the image</li><li>default <code>ENTRYPOINT</code>/<code>CMD</code></li><li>ordinary listening port through <code>EXPOSE</code></li></ul></div>
     <div class="card"><span class="label"><code>app.toml</code> owns</span><ul><li>process groups and command overrides</li><li>per-process readiness and limits</li><li>preview participation</li><li>routes and Resource bindings</li><li>Version URL access policy</li><li>variables and required secret references</li></ul></div>
   </div>
-  <div class="diagram-box good" style="margin-top:16px"><div class="diagram-title"><strong>A complete small App</strong><span>proposed shape · filename pending</span></div>
+  <div class="diagram-box good" style="margin-top:16px"><div class="diagram-title"><strong>A complete small App</strong><span>canonical v0 · app.toml</span></div>
 <pre>app = "shop"
 box = "box.example.com"
 webhook = "https://hooks.example.com/app-events"
@@ -471,7 +471,7 @@ cleanup(parent)</pre></div>
 
 converge(observed, desired)</pre></div>
   </div>
-  <div class="callout note" style="margin-top:16px"><span class="eyebrow">Kamal is useful evidence</span><p>Kamal is explicitly imperative: its deploy command performs ordered build, start, health-gate, proxy switch, stop and prune operations under a deployment lock. Individual “ensure” steps can be idempotent; that does not make it a generic desired-state controller. The proposed system is still different: it retains immutable box-side Versions, separates Version creation from Deployment, owns Resources, and is designed for delegated agents.</p></div>
+  <div class="callout note" style="margin-top:16px"><span class="eyebrow">Kamal is useful evidence</span><p>Kamal is explicitly imperative: its deploy command performs ordered build, start, health-gate, proxy switch, stop and prune operations under a deployment lock. Individual “ensure” steps can be idempotent; that does not make it a generic desired-state controller. Ship is still different: it retains immutable box-side Versions, separates Version creation from Deployment, owns Resources, and is designed for delegated agents.</p></div>
   <div class="card flat" style="margin-top:16px">
     <div class="rule"><strong>Runtime package</strong><span>Owns small effect primitives: create/start/inspect/stop/remove containers, compile/load routes, write records and refs.</span></div>
     <div class="rule"><strong>Workflow package</strong><span>Calls those primitives in visible order. Failure behavior sits beside the step that can fail.</span></div>
@@ -646,7 +646,7 @@ sponsor_id = m_franco         # who granted that agent authority</pre>
   report degraded processes or missing dependencies
   reap only objects proven unreferenced</pre>
   </div>
-  <div class="callout warn" style="margin-top:16px"><span class="eyebrow">Must be proved on the real box</span><p>The exact ordering with <code>podman-restart.service</code>, restart-policy semantics after explicit stop, Caddy resume and a power cut is an implementation gate. The design chooses one fixed boot barrier; it does not pretend the unit directives are already verified.</p></div>
+  <div class="callout keep" style="margin-top:16px"><span class="eyebrow">Proved on the real box</span><p>P4 exercised eight hard power cuts. One fixed barrier is required before <code>podman-restart.service</code> and Caddy; it recreates only the committed Version, observes new ports, restores routing and fails closed when durable authority is missing.</p></div>
 </section>
 
 <section id="identity">
@@ -723,7 +723,7 @@ API_KEY = "secret"          # absolutely no</pre></div>
 <section id="commands">
   <div class="section-head"><div class="section-number">19</div><div>
     <h2>The command language</h2>
-    <p class="section-intro">The executable is <code>ship</code>. This is the complete proposed surface, derived from the nouns and operational boundaries rather than shortened to a few examples.</p>
+    <p class="section-intro">The executable is <code>ship</code>. This is the canonical v0 surface, derived from the nouns and operational boundaries rather than shortened to a few examples.</p>
   </div></div>
   <div class="diagram-box good">
     <div class="diagram-title"><strong>The daily loop</strong><span>three commands under pressure</span></div>
@@ -833,7 +833,7 @@ $ ship rollback         # select the previous production Version</pre>
     <p class="section-intro">Build a thin vertical path first. Avoid scaffolding packages for future abstractions. Each phase must end in an observable system behavior on a real Linux box.</p>
   </div></div>
   <div class="stack-gap-sm">
-    <div class="phase" data-phase="0"><h3>Seven disposable proof spikes</h3><p>Before the product skeleton: process fan-out/restart, idmapped shared Resource, Caddy loopback activation plus the DNS-01 wildcard, power-cycle boot barrier, transient deploy survival after SSH disconnect, root gateway confinement, and working-tree source transfer.</p></div>
+    <div class="phase" data-phase="0"><h3>Seven disposable proof spikes</h3><p>Closed before the product skeleton: fan-out/restart, idmapped shared Resources, atomic Caddy loopback activation, power-cut boot behavior, transient deploy survival, root gateway confinement and exact working-tree transfer passed; wildcard DNS-01 took the safe disabled-Version-URLs fallback.</p></div>
     <div class="phase" data-phase="1"><h3>One App, one process, one route</h3><p>Forced SSH request, per-App flock, immutable Version JSON, direct Podman create/start, HTTP readiness, Deployment record, atomic current ref and Caddy API switch.</p></div>
     <div class="phase" data-phase="2"><h3>Retained Versions and recovery</h3><p>Start/stop old Versions from box records, rollback Deployment, parent retention, labels, inspect, reboot reconcile and orphan reaping.</p></div>
     <div class="phase" data-phase="3"><h3>Multiple processes</h3><p>One image fan-out, per-process limits/checks/logs, preview defaults, safe worker cutover and degraded rollback reporting.</p></div>
@@ -849,8 +849,8 @@ $ ship rollback         # select the previous production Version</pre>
 
 <section id="proof">
   <div class="section-head"><div class="section-number">21</div><div>
-    <h2>What must be proven</h2>
-    <p class="section-intro">These are not implementation details to discover after the architecture is committed. Each proof has a concrete exit condition.</p>
+    <h2>Proof gates</h2>
+    <p class="section-intro">These mechanisms were tested before product implementation. P1, P2 and P4–P7 passed on the disposable Hetzner box; P3 routing passed and wildcard TLS took the documented no-Version-URLs fallback. Reproducible results live in <code>proofs/</code>.</p>
   </div></div>
   <div class="tbl-wrap"><table><thead><tr><th>Spike</th><th>Question</th><th>Exit condition</th><th>Fallback</th></tr></thead><tbody>
     <tr><td><strong>P1 · fan-out</strong></td><td>Can one digest run web + worker independently with direct Podman calls?</td><td>Killing worker restarts only worker; logs and cgroups stay separate.</td><td>None needed; this is basic OCI behavior.</td></tr>
@@ -901,21 +901,21 @@ $ ship rollback         # select the previous production Version</pre>
     <div class="rule"><strong><span class="tag settled">settled</span> statics</strong><span>Not in v0. Processes serve their own files; no <code>guest_path</code>, no artifact lifecycle until two real Apps demand one.</span></div>
     <div class="rule"><strong><span class="tag settled">settled</span> App binding</strong><span>Not in v0. Same-box Apps compose through public URLs — a documented workaround, not an on-box guarantee (a proxied domain leaves the box). The <code>service</code> Resource kind is the later model.</span></div>
     <div class="rule"><strong><span class="tag settled">settled</span> gradual traffic</strong><span>Out of v0. A Deployment selects exactly one Version; rollback is the safety mechanism.</span></div>
-    <div class="rule"><strong><span class="tag prove">prove</span> idmap</strong><span>P2 — keep <code>--userns=auto</code> plus idmapped shared Resources only if the real kernel/filesystem test passes.</span></div>
-    <div class="rule"><strong><span class="tag prove">prove</span> boot</strong><span>P4 — choose the exact interaction with <code>podman-restart.service</code> from the power-cut matrix, not from man-page optimism.</span></div>
+    <div class="rule"><strong><span class="tag settled">proved</span> idmap</strong><span>P2 passed: <code>--userns=auto</code> plus receiver-specific idmapped mounts shared Resources across independent mappings without exposing unrelated App data.</span></div>
+    <div class="rule"><strong><span class="tag settled">proved</span> boot</strong><span>P4 passed eight hard power cuts: one fixed barrier precedes Podman restart and Caddy, reads only <code>current</code>, recreates selected executions and fails closed on missing authority.</span></div>
     <div class="rule"><strong><span class="tag open">deferred</span> wildcard TLS</strong><span>P3 proved atomic routing. DNS-01 through a provider module remains an integration gate on enabling Version URLs; until it passes or an operator supplies a wildcard, Version URLs stay unavailable while production domains work.</span></div>
-    <div class="rule"><strong><span class="tag prove">prove</span> gateway</strong><span>P6 — root forced-command confinement under the exact effective sshd configuration; fallback is the unprivileged-user sudoers pattern.</span></div>
-    <div class="rule"><strong><span class="tag prove">prove</span> transfer</strong><span>P7 — working tree as git objects with <code>.dockerignore</code> build parity; fallback is the filtered tar over the same gateway.</span></div>
+    <div class="rule"><strong><span class="tag settled">proved</span> gateway</strong><span>P6 passed: per-key <code>restrict,command=</code> confined product identities while the human break-glass key remained independent through atomic rotation.</span></div>
+    <div class="rule"><strong><span class="tag settled">proved</span> transfer</strong><span>P7 passed: the explicit <code>.dockerignore</code>-filtered tree plus mandatory build-control files rebuilt identically from incremental Git objects on the box.</span></div>
   </div>
 </section>
 
 <section id="handoff">
   <div class="section-head"><div class="section-number">24</div><div>
     <h2>Handoff for the next agent</h2>
-    <p class="section-intro">The shortest safe orientation for a human or model entering with no conversation history. This is a clean-slate architecture: understand the boundaries, prove the kernel/runtime assumptions, then build one vertical path.</p>
+    <p class="section-intro">The shortest safe orientation for a human or model entering with no conversation history. The architecture is settled, the kernel/runtime assumptions are recorded, and work begins with one bounded vertical slice.</p>
   </div></div>
 
-  <div class="callout warn"><span class="eyebrow">What this document is</span><p>Ship is designed first for one powerful Linux box and for 1–3 humans working with many delegated agents. The public model is <strong>App, Version, Deployment, Resource</strong>. The implementation is procedural and daemonless at the product layer. This document is a discussion draft until its settled decisions are promoted into a canonical specification.</p></div>
+  <div class="callout warn"><span class="eyebrow">What this document is</span><p>Ship is designed first for one powerful Linux box and for 1–3 humans working with many delegated agents. The public model is <strong>App, Version, Deployment, Resource</strong>. The implementation is procedural and daemonless at the product layer. This is the explanatory architecture; <code>docs/SPEC.md</code> is the canonical implementation contract and <code>TASKS.md</code> is the only current work packet.</p></div>
 
   <div class="grid-2" style="margin-top:16px">
     <div class="card" style="border-color:rgba(86,211,139,.3)"><span class="label" style="color:var(--green)">Treat as settled</span><ul>
@@ -946,18 +946,18 @@ $ ship rollback         # select the previous production Version</pre>
 
   <h3 style="margin-top:20px">Reading order</h3>
   <div class="card flat">
-    <div class="rule"><strong>1 · model</strong><span>The thesis, four nouns, replayable Versions and Resource bindings. Most expensive mistakes put a lifecycle in the wrong noun.</span></div>
-    <div class="rule"><strong>2 · authority</strong><span>The source-of-truth table, procedural engine and daemonless gateway. Never store a fact already authoritatively owned by Podman, Caddy, journald, systemd or the kernel.</span></div>
-    <div class="rule"><strong>3 · transitions</strong><span>The deploy, worker and recovery sections. Identify the pointer commit before designing any failure handling.</span></div>
-    <div class="rule"><strong>4 · gates</strong><span>The proof table, invariants and the decisions-and-gates ledger. A prove-marked mechanism is not settled merely because its man page looks convincing.</span></div>
+    <div class="rule"><strong>1 · authority</strong><span>Read <code>AGENTS.md</code>, then the complete canonical <code>docs/SPEC.md</code>, then <code>TASKS.md</code>. Those files define rules, contract and current exit.</span></div>
+    <div class="rule"><strong>2 · model</strong><span>Use this document for the thesis, four nouns and rationale. Most expensive mistakes put a lifecycle in the wrong noun.</span></div>
+    <div class="rule"><strong>3 · evidence</strong><span>Read <code>proofs/README.md</code> and only the evidence relevant to the current mechanism. Proof fixtures are evidence, not production scaffolding.</span></div>
+    <div class="rule"><strong>4 · execution</strong><span>Follow the supervisor loop and stop rules. The packet exit test—not an open-ended roadmap—decides when the agent stops.</span></div>
   </div>
 
   <h3 style="margin-top:20px">Where work starts</h3>
   <div class="stack-gap-sm">
-    <div class="step"><div class="step-n">1</div><div><h3>Run the seven disposable spikes</h3><p>Fan-out/restart, idmapped Resource mounts, atomic Caddy activation plus wildcard TLS, boot/power-cut behavior, transient job survival, SSH gateway confinement and exact working-tree transfer. Preserve commands, output and target-box versions as evidence.</p></div></div>
-    <div class="step"><div class="step-n">2</div><div><h3>Close or change the mechanism</h3><p>For each spike, either record that the proposed primitive satisfies its exit condition or replace only that mechanism. Do not redesign the nouns to accommodate an untested convenience.</p></div></div>
-    <div class="step"><div class="step-n">3</div><div><h3>Write the canonical decisions</h3><p>Promote the settled vocabulary, authority table, invariants and exact manifest/command contracts into the specification. Keep references and rejected approaches attached to their causes.</p></div></div>
-    <div class="step"><div class="step-n">4</div><div><h3>Build one vertical slice</h3><p>One App, one process, one Version, one Deployment and one Route—from forced SSH request through Podman readiness to Caddy selection and structured inspection. Add no second process or Resource until that path survives its crash points.</p></div></div>
+    <div class="step"><div class="step-n">1</div><div><h3>Start the ready packet</h3><p><code>TASKS.md</code> names one App, one process, one Version, one Deployment and one Route, with one real-box exit test. Do not broaden it.</p></div></div>
+    <div class="step"><div class="step-n">2</div><div><h3>Build through the system</h3><p>Follow one request from pinned forced SSH through exact source transfer, immutable records, Podman readiness, the atomic <code>current</code> ref and Caddy selection.</p></div></div>
+    <div class="step"><div class="step-n">3</div><div><h3>Exercise both sides of the commit</h3><p>The successful candidate must serve; an unhealthy candidate must leave the original ref and response unchanged.</p></div></div>
+    <div class="step"><div class="step-n">4</div><div><h3>Stop at the packet exit</h3><p>Commit green work and report. Multiple processes, Resources, rollback, Version URLs and the rest of v0 remain later packets.</p></div></div>
   </div>
 
   <div class="callout kill" style="margin-top:16px"><span class="eyebrow">Stop and report the model, do not patch around it</span><p>Stop if one fact gains two authorities, the same bad state appears twice, a third recovery branch is needed over the same fields, or failure handling becomes larger than the transition it protects. Report the permitted bad state, the invariant it violates and the smallest model change that makes the state impossible.</p></div>
@@ -986,7 +986,7 @@ $ ship rollback         # select the previous production Version</pre>
 </section>
 
 <footer>
-  <p><strong>Working architecture, not a migration plan.</strong> Ship is the product and CLI name. The next useful edit is to attack one decision or close one proof gate; historical implementation constraints do not belong in this document.</p>
+  <p><strong>Canonical contract promoted; implementation not started.</strong> Ship is the product and CLI name. <code>docs/SPEC.md</code> owns the target contract and <code>TASKS.md</code> owns the next bounded slice; historical implementation constraints do not belong here.</p>
 </footer>
 
 </main>
