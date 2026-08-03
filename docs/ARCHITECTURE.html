@@ -1,0 +1,995 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="A clean-slate architecture for Ship, an agent-native deployment system designed first for one powerful box.">
+<title>One box, four nouns — clean-slate architecture</title>
+<style>
+:root{
+  color-scheme:dark;
+  --bg:#0a0d12;--bg-soft:#0e131b;--panel:#121925;--panel-2:#172130;--panel-3:#1d2939;
+  --border:#2a3749;--border-strong:#40536d;
+  --text:#e9eef5;--muted:#9baabd;--faint:#6d7c90;
+  --blue:#67a9ff;--blue-soft:rgba(103,169,255,.12);
+  --green:#56d38b;--green-soft:rgba(86,211,139,.11);
+  --amber:#f0bd61;--amber-soft:rgba(240,189,97,.12);
+  --red:#ff7b72;--red-soft:rgba(255,123,114,.11);
+  --purple:#c49bff;--purple-soft:rgba(196,155,255,.11);
+  --cyan:#54d4d0;--cyan-soft:rgba(84,212,208,.10);
+  --sans:Inter,ui-sans-serif,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+  --mono:"SFMono-Regular","SF Mono",ui-monospace,Menlo,Consolas,monospace;
+  --shadow:0 22px 70px rgba(0,0,0,.24);--radius:16px;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;background:var(--bg)}
+body{margin:0;color:var(--text);background:radial-gradient(circle at 9% -8%,rgba(103,169,255,.12),transparent 30rem),radial-gradient(circle at 92% 3%,rgba(196,155,255,.08),transparent 26rem),var(--bg);font:15px/1.67 var(--sans)}
+a{color:var(--blue);text-underline-offset:3px;text-decoration-thickness:1px}
+a:hover{color:#9ac6ff}
+code,pre{font-family:var(--mono)}
+code:not(pre code){padding:.12rem .34rem;border:1px solid rgba(103,169,255,.15);border-radius:6px;color:#cde2ff;background:rgba(103,169,255,.08);font-size:.9em;overflow-wrap:anywhere}
+pre{margin:0;padding:18px 20px;border:1px solid var(--border);border-radius:12px;overflow-x:auto;color:#cbd7e7;background:#0b1017;font-size:12.5px;line-height:1.62;tab-size:2}
+h1,h2,h3,h4{margin:0;line-height:1.2;letter-spacing:-.025em}
+h1{max-width:980px;font-size:clamp(2.7rem,7vw,5.6rem);letter-spacing:-.065em}
+h2{font-size:clamp(1.75rem,4vw,2.5rem)}
+h3{font-size:1.16rem;letter-spacing:-.012em}
+h4{font-size:.88rem;letter-spacing:.06em;text-transform:uppercase}
+p{margin:0 0 1rem}p:last-child{margin-bottom:0}
+ul,ol{margin:0;padding-left:1.15rem}li+li{margin-top:.48rem}
+table{width:100%;border-collapse:collapse;font-size:.87rem}
+th,td{padding:10px 12px;border-bottom:1px solid var(--border);text-align:left;vertical-align:top}
+th{color:var(--faint);font:650 .68rem/1.2 var(--mono);letter-spacing:.11em;text-transform:uppercase}
+td{color:#afbdcd}
+.tbl-wrap{overflow-x:auto;border:1px solid var(--border);border-radius:var(--radius);background:var(--panel)}
+.shell{width:min(1500px,100%);margin:0 auto;display:grid;grid-template-columns:250px minmax(0,1fr);gap:44px;padding:0 34px 100px}
+.toc{position:sticky;top:0;align-self:start;height:100vh;padding:28px 0 24px;overflow-y:auto;scrollbar-width:thin}
+.toc-mark{display:flex;align-items:center;gap:10px;margin-bottom:22px;color:var(--text);font:700 .78rem/1 var(--mono);letter-spacing:.14em;text-transform:uppercase}
+.toc-mark::before{width:13px;height:13px;border:2px solid var(--blue);border-radius:4px;box-shadow:5px 5px 0 -2px var(--bg),5px 5px 0 0 var(--purple);content:""}
+.toc nav{display:grid;gap:2px}
+.toc a{display:flex;gap:9px;padding:7px 10px;border-left:2px solid transparent;border-radius:0 8px 8px 0;color:var(--muted);font-size:.78rem;line-height:1.3;text-decoration:none}
+.toc-n{flex:0 0 auto;color:var(--faint);font:650 .68rem/1.55 var(--mono);font-variant-numeric:tabular-nums}
+.toc a:hover,.toc a:focus-visible{border-left-color:var(--blue);color:var(--text);background:var(--blue-soft)}
+.toc a:hover .toc-n,.toc a:focus-visible .toc-n{color:var(--blue)}
+main{min-width:0}
+.hero{min-height:88vh;display:flex;flex-direction:column;justify-content:center;padding:72px 0 64px}
+.status-row{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-bottom:28px}
+.pill{display:inline-flex;align-items:center;gap:7px;padding:6px 10px;border:1px solid var(--border-strong);border-radius:999px;color:var(--muted);background:rgba(255,255,255,.025);font:650 .7rem/1 var(--mono);letter-spacing:.08em;text-transform:uppercase}
+.pill::before{width:7px;height:7px;border-radius:50%;background:var(--amber);box-shadow:0 0 0 4px rgba(240,189,97,.11);content:""}
+.pill.green::before{background:var(--green);box-shadow:0 0 0 4px rgba(86,211,139,.11)}
+.pill.blue::before{background:var(--blue);box-shadow:0 0 0 4px rgba(103,169,255,.11)}
+.hero .kicker{margin-bottom:14px;color:var(--blue);font:650 .78rem/1 var(--mono);letter-spacing:.17em;text-transform:uppercase}
+.hero .lead{max-width:950px;margin-top:26px;color:#bbc8d8;font-size:clamp(1.08rem,2vw,1.4rem);line-height:1.55}
+.thesis{display:grid;grid-template-columns:auto minmax(0,1fr);gap:16px;max-width:950px;margin-top:36px;padding:21px 23px;border:1px solid rgba(86,211,139,.28);border-radius:14px;background:var(--green-soft)}
+.thesis .arrow{color:var(--green);font:700 1.2rem/1.4 var(--mono)}
+.thesis strong{display:block;margin-bottom:3px;font-size:1rem}.thesis p{color:#b8c7d6}
+section{padding:80px 0 24px;scroll-margin-top:22px}
+.section-head{display:grid;grid-template-columns:44px minmax(0,1fr);gap:18px;align-items:start;margin-bottom:30px}
+.section-number{padding-top:7px;color:var(--faint);font:650 .75rem/1 var(--mono);letter-spacing:.12em}
+.section-intro{max-width:860px;margin-top:12px;color:var(--muted);font-size:1rem}
+.card{padding:20px;border:1px solid var(--border);border-radius:var(--radius);background:linear-gradient(145deg,rgba(29,41,57,.8),rgba(18,25,37,.95));box-shadow:var(--shadow)}
+.card.flat{box-shadow:none}.card h3{margin-bottom:9px}.card p,.card li{color:#afbdcd}
+.label,.eyebrow{display:block;margin-bottom:9px;color:var(--faint);font:650 .68rem/1.2 var(--mono);letter-spacing:.11em;text-transform:uppercase}
+.grid-2,.grid-3,.grid-4{display:grid;gap:14px}.grid-2{grid-template-columns:repeat(2,minmax(0,1fr))}.grid-3{grid-template-columns:repeat(3,minmax(0,1fr))}.grid-4{grid-template-columns:repeat(4,minmax(0,1fr))}
+.stack-gap{display:grid;grid-template-columns:minmax(0,1fr);gap:14px}.stack-gap-sm{display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
+.callout{padding:16px 18px;border-radius:12px;border-left:3px solid var(--blue);background:var(--blue-soft);color:#c2d1e2}
+.callout.keep{border-left-color:var(--green);background:var(--green-soft)}.callout.warn{border-left-color:var(--amber);background:var(--amber-soft)}.callout.kill{border-left-color:var(--red);background:var(--red-soft)}.callout.note{border-left-color:var(--purple);background:var(--purple-soft)}
+.callout strong{color:var(--text)}.callout .eyebrow{margin-bottom:6px}
+.quote{margin:0;padding:16px 20px;border:1px solid rgba(84,212,208,.25);border-radius:12px;background:var(--cyan-soft);color:#c4d8dc}
+.quote cite{display:block;margin-top:9px;color:var(--faint);font:650 .68rem/1.3 var(--mono);font-style:normal;letter-spacing:.08em;text-transform:uppercase}
+.diagram-box{padding:18px;border:1px solid var(--border);border-radius:var(--radius);background:var(--panel)}
+.diagram-box.good{border-color:rgba(86,211,139,.3);background:var(--green-soft)}.diagram-box.risk{border-color:rgba(255,123,114,.28);background:var(--red-soft)}
+.diagram-title{display:flex;justify-content:space-between;gap:12px;margin-bottom:16px}.diagram-title strong{font-size:1rem}.diagram-title span{color:var(--faint);font:.68rem/1.4 var(--mono);text-align:right;text-transform:uppercase}
+.flow-svg{width:100%;height:auto;display:block}.flow-svg text{font-family:var(--sans)}.flow-svg .mono{font-family:var(--mono)}
+.rule{display:grid;grid-template-columns:150px minmax(0,1fr);gap:16px;padding:13px 16px;border-bottom:1px solid var(--border)}.rule:last-child{border-bottom:0}.rule strong{color:var(--text);font-size:.9rem}.rule span{color:var(--muted);font-size:.9rem}
+.tag{display:inline-block;padding:3px 8px;border-radius:6px;font:650 .66rem/1.4 var(--mono);letter-spacing:.06em;text-transform:uppercase}.tag.settled{color:var(--green);background:var(--green-soft);border:1px solid rgba(86,211,139,.3)}.tag.prove{color:var(--amber);background:var(--amber-soft);border:1px solid rgba(240,189,97,.3)}.tag.open{color:var(--purple);background:var(--purple-soft);border:1px solid rgba(196,155,255,.3)}.tag.no{color:var(--red);background:var(--red-soft);border:1px solid rgba(255,123,114,.3)}
+.noun-flow{display:grid;grid-template-columns:minmax(0,1fr) 54px minmax(0,1fr) 54px minmax(0,1fr);gap:10px;align-items:stretch}
+.noun-card{padding:18px;border:1px solid var(--border-strong);border-radius:var(--radius);background:var(--panel-2)}.noun-card .kind{display:block;margin-bottom:8px;color:var(--faint);font:650 .64rem/1.2 var(--mono);letter-spacing:.11em;text-transform:uppercase}.noun-card .name{display:block;margin-bottom:12px;color:var(--text);font-size:1.45rem;letter-spacing:-.03em;font-weight:700}.noun-card ul{padding-left:1rem;color:#a9b8c9;font-size:.84rem}.noun-card.immutable{border-color:rgba(86,211,139,.34);background:var(--green-soft)}.noun-card.pointer{border-color:rgba(240,189,97,.32);background:var(--amber-soft)}.noun-card.durable{border-color:rgba(84,212,208,.3);background:var(--cyan-soft)}
+.relation{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;color:var(--faint);font:.62rem/1.3 var(--mono);text-align:center;text-transform:uppercase}.relation .arrow{color:var(--blue);font-size:1.3rem}
+.step{display:grid;grid-template-columns:38px minmax(0,1fr);gap:16px;padding:18px 20px;border:1px solid var(--border);border-radius:var(--radius);background:var(--panel)}.step-n{display:flex;align-items:center;justify-content:center;width:30px;height:30px;border:1px solid var(--border-strong);border-radius:9px;color:var(--blue);background:var(--blue-soft);font:700 .82rem/1 var(--mono)}.step h3{margin-bottom:7px}.step p,.step li{color:#afbdcd}
+.phase{position:relative;padding:20px 20px 20px 58px;border:1px solid var(--border);border-radius:var(--radius);background:var(--panel)}.phase::before{position:absolute;left:18px;top:19px;width:25px;height:25px;display:grid;place-items:center;border:1px solid var(--border-strong);border-radius:50%;color:var(--blue);background:var(--blue-soft);font:700 .72rem/1 var(--mono);content:attr(data-phase)}.phase h3{margin-bottom:7px}.phase p,.phase li{color:#afbdcd}
+.authority{display:grid;grid-template-columns:180px 180px minmax(0,1fr);gap:0}.authority>div{padding:12px 14px;border-bottom:1px solid var(--border);color:var(--muted);font-size:.88rem}.authority .head{color:var(--faint);font:650 .66rem/1.2 var(--mono);letter-spacing:.1em;text-transform:uppercase}.authority .source{color:var(--text);font-family:var(--mono)}
+.meter{height:8px;margin-top:14px;border-radius:999px;background:var(--panel-3);overflow:hidden}.meter span{display:block;height:100%;border-radius:inherit;background:linear-gradient(90deg,var(--green),var(--blue))}
+footer{padding:60px 0 0;border-top:1px solid var(--border);color:var(--faint);font-size:.85rem}
+@media(max-width:1120px){.grid-4{grid-template-columns:repeat(2,minmax(0,1fr))}.noun-flow{grid-template-columns:minmax(0,1fr)}.relation{flex-direction:row;padding:6px 0}}
+@media(max-width:1040px){.shell{grid-template-columns:minmax(0,1fr);gap:0;padding:0 20px 70px}.toc{position:static;height:auto;padding:24px 0 0}.toc nav{grid-template-columns:repeat(auto-fill,minmax(180px,1fr));display:grid}.grid-2,.grid-3,.grid-4{grid-template-columns:minmax(0,1fr)}.authority{grid-template-columns:130px 140px minmax(0,1fr)}}
+@media(max-width:640px){.section-head{grid-template-columns:34px minmax(0,1fr)}.rule{grid-template-columns:minmax(0,1fr);gap:4px}.authority{display:block}.authority>div{padding:8px 12px}.authority .head{display:none}.hero{min-height:auto;padding-top:64px}}
+</style>
+</head>
+<body>
+<div class="shell">
+
+<aside class="toc">
+  <div class="toc-mark">one box / architecture</div>
+  <nav>
+    <a href="#thesis"><span class="toc-n">01</span><span>The thesis</span></a>
+    <a href="#experience"><span class="toc-n">02</span><span>The product experience</span></a>
+    <a href="#nouns"><span class="toc-n">03</span><span>The four nouns</span></a>
+    <a href="#physical"><span class="toc-n">04</span><span>The physical system</span></a>
+    <a href="#manifest"><span class="toc-n">05</span><span>The App manifest</span></a>
+    <a href="#versions"><span class="toc-n">06</span><span>Replayable Versions</span></a>
+    <a href="#processes"><span class="toc-n">07</span><span>Processes become containers</span></a>
+    <a href="#resources"><span class="toc-n">08</span><span>Resources and bindings</span></a>
+    <a href="#authority"><span class="toc-n">09</span><span>State and authority</span></a>
+    <a href="#procedural"><span class="toc-n">10</span><span>A procedural engine</span></a>
+    <a href="#daemonless"><span class="toc-n">11</span><span>Daemonless control</span></a>
+    <a href="#deploy"><span class="toc-n">12</span><span>The deploy procedure</span></a>
+    <a href="#routing"><span class="toc-n">13</span><span>Routing and Caddy</span></a>
+    <a href="#workers"><span class="toc-n">14</span><span>Workers and preview safety</span></a>
+    <a href="#recovery"><span class="toc-n">15</span><span>Recovery and reboot</span></a>
+    <a href="#identity"><span class="toc-n">16</span><span>Humans and agents</span></a>
+    <a href="#secrets"><span class="toc-n">17</span><span>Secrets and isolation</span></a>
+    <a href="#box-config"><span class="toc-n">18</span><span>Box configuration</span></a>
+    <a href="#commands"><span class="toc-n">19</span><span>The command language</span></a>
+    <a href="#build"><span class="toc-n">20</span><span>What to build</span></a>
+    <a href="#proof"><span class="toc-n">21</span><span>What must be proven</span></a>
+    <a href="#invariants"><span class="toc-n">22</span><span>Invariants and refusals</span></a>
+    <a href="#open"><span class="toc-n">23</span><span>Decisions and gates</span></a>
+    <a href="#handoff"><span class="toc-n">24</span><span>Handoff for the next agent</span></a>
+    <a href="#sources"><span class="toc-n">25</span><span>References</span></a>
+  </nav>
+</aside>
+
+<main>
+<header class="hero">
+  <div class="status-row">
+    <span class="pill blue">Clean-slate architecture</span>
+    <span class="pill">Written 2026-08-03</span>
+    <span class="pill green">Name deliberately omitted</span>
+  </div>
+  <div class="kicker">Ship — deployment for humans and agents</div>
+  <h1>One box.<br>Four nouns.<br>No control-plane theatre.</h1>
+  <p class="lead">
+    Take a Dockerfile and turn it into an immutable <strong>Version</strong>. Start that Version on
+    one powerful Linux box. Prove its routed processes ready. Select it with a
+    <strong>Deployment</strong>. Keep durable bytes in independent <strong>Resources</strong>. Make the
+    whole thing legible enough that a human or an agent can inspect, operate, and recover it directly
+    from durable records and the systems running it.
+  </p>
+  <div class="thesis">
+    <div class="arrow">&rarr;</div>
+    <div>
+      <strong>The surface is simple because the implementation must preserve the same separations.</strong>
+      <p>An App is identity. A Version is an immutable recipe for execution. A Deployment selects. A Resource survives. Podman runs; Caddy routes; systemd carries long jobs and boot ordering; the filesystem records intent.</p>
+    </div>
+  </div>
+</header>
+
+<section id="thesis">
+  <div class="section-head"><div class="section-number">01</div><div>
+    <h2>The thesis</h2>
+    <p class="section-intro">This is a deployment system designed first for one powerful box. It owns the complete application release lifecycle: build, retain, inspect, activate, roll back, recover, and bind durable Resources.</p>
+  </div></div>
+  <div class="grid-3">
+    <div class="card"><span class="label">Input</span><h3>A repository contract</h3><p>A Dockerfile plus a small manifest describes how one image runs as one or more processes, which routes exist, and which external names it needs.</p></div>
+    <div class="card"><span class="label">Core operation</span><h3>Create, inspect, select</h3><p>Creating a Version and selecting it for production are distinct. The same artifact can be inspected, started, delegated to another agent, and deployed later.</p></div>
+    <div class="card"><span class="label">Output</span><h3>Ordinary Linux</h3><p>OCI images, Podman containers, Caddy routes, directories, root-owned secret files, journald logs, systemd jobs, and strict records. Nothing proprietary is in the request path.</p></div>
+  </div>
+  <div class="callout keep" style="margin-top:16px"><span class="eyebrow">Product boundary</span><p><strong>The system owns safe activation, not application correctness.</strong> It can prove a process is ready and avoid accidental concurrent workers. It cannot make database migrations reversible, queue consumers idempotent, or incompatible schemas safe.</p></div>
+  <div class="callout note" style="margin-top:10px"><span class="eyebrow">Designed first for one box, not trapped there</span><p>A future coordinator can deploy the same immutable Version to several boxes by asking each box to make its own local Deployment. It must define partial rollout, external traffic and Resource locality; it does not distribute one box’s control state. Multi-box coordination is additive above this model.</p></div>
+</section>
+
+<section id="experience">
+  <div class="section-head"><div class="section-number">02</div><div>
+    <h2>The product experience</h2>
+    <p class="section-intro">The architecture is correct only if the ordinary path remains boring. The user should think in product nouns, never in generated unit files, IP addresses, or proxy backends.</p>
+  </div></div>
+  <div class="diagram-box good">
+<pre>$ ship version create
+  built image sha256:ab3f…
+  created v_92
+  web     ready     protected Version URL: https://v-92--web--shop.box.example.com
+  api     excluded  preview = false
+  worker  excluded  non-routed processes default to production-only
+
+$ ship deploy v_92
+  locked shop
+  checked candidate-safe process set
+  selected d_40 → v_92
+  stopped parent production-only process set
+  traffic moved
+  started and checked target production-only process set
+  watching 60s
+  healthy
+
+$ ship version list
+  VERSION  CREATED BY     SPONSORED BY  RUNNING   PRODUCTION
+  v_92     deploy-bot     franco        web       yes
+  v_91     franco         —             web       parent
+  v_90     test-agent     franco        no        no</pre>
+  </div>
+  <div class="grid-2" style="margin-top:16px">
+    <div class="card flat"><span class="label">One command remains convenient</span><h3><code>ship deploy</code></h3><p>Builds a Version and immediately selects it. This is sugar over two durable operations, not a different architecture.</p></div>
+    <div class="card flat"><span class="label">Agents get the stronger primitive</span><h3><code>version create</code> then <code>deploy v_92</code></h3><p>One agent can prepare and test. A human or a different credential can select later without the original laptop, checkout, or secret values.</p></div>
+  </div>
+</section>
+
+<section id="nouns">
+  <div class="section-head"><div class="section-number">03</div><div>
+    <h2>The four nouns</h2>
+    <p class="section-intro">Each noun answers one question and has one lifecycle. If a field does not belong naturally to one of them, the model is telling us something.</p>
+  </div></div>
+  <div class="noun-flow">
+    <div class="noun-card"><span class="kind">durable identity</span><span class="name">App</span><ul><li>name and ownership</li><li>domain grants</li><li>Version history</li><li>current Deployment ref</li></ul></div>
+    <div class="relation"><span>has</span><span class="arrow">&rarr;</span></div>
+    <div class="noun-card immutable"><span class="kind">immutable package</span><span class="name">Version</span><ul><li>image digest</li><li>resolved manifest</li><li>secret snapshot</li><li>bindings and provenance</li></ul></div>
+    <div class="relation"><span>selected by</span><span class="arrow">&rarr;</span></div>
+    <div class="noun-card pointer"><span class="kind">immutable decision</span><span class="name">Deployment</span><ul><li>target Version</li><li>actor and time</li><li>reason / parent</li><li>production history</li></ul></div>
+  </div>
+  <div class="noun-card durable" style="margin-top:14px"><span class="kind">independent durable capability</span><span class="name">Resource</span><div class="grid-3"><p><strong>Volume</strong><br>an owned directory mounted into selected containers</p><p><strong>SQLite</strong><br>a directory plus an opinionated database path, backup, restore and integrity contract</p><p><strong>Future service</strong><br>a URL-bearing capability such as Postgres, object storage, or another App</p></div></div>
+  <div class="callout note" style="margin-top:16px"><span class="eyebrow">Resource lifecycle boundary</span><p>A Resource is never inside a Version or Deployment transaction. A rollback changes code and configuration selection. It does not rewind a database, delete a directory, or restore external state. This is the ordinary cloud boundary made explicit for local volumes and SQLite, where physical proximity can otherwise tempt the implementation to couple unrelated lifecycles.</p></div>
+  <div class="callout keep" style="margin-top:10px"><span class="eyebrow">A Version is not an environment</span><p>An unselected Version is alternative code and captured configuration for the same App. It normally resolves the same Resource bindings and can therefore read or mutate the same durable state when invoked. A Version URL is alternate ingress to that Version, not a Vercel-style Preview environment and not a promise of cloned data. Isolated staging is a separate App bound to separate or forked Resources.</p></div>
+</section>
+
+<section id="physical">
+  <div class="section-head"><div class="section-number">04</div><div>
+    <h2>The physical system</h2>
+    <p class="section-intro">There is no resident product daemon. One program has a native client build and a Linux box build; the latter is entered through a forced SSH command. Durable records live on disk, while existing system software owns execution, routing, logging, locking and job lifetime.</p>
+  </div></div>
+  <div class="diagram-box">
+    <svg class="flow-svg" viewBox="0 0 1060 470" role="img" aria-labelledby="arch-title arch-desc">
+      <title id="arch-title">One-box architecture</title><desc id="arch-desc">Humans and agents use a local command which invokes a forced SSH gateway. A procedural engine records intent and drives systemd, Podman and Caddy. Resources have an independent lifecycle.</desc>
+      <defs><marker id="arrow" markerWidth="10" markerHeight="10" refX="9" refY="3" orient="auto"><path d="M0,0 L0,6 L9,3 z" fill="#67a9ff"/></marker></defs>
+      <rect x="20" y="45" width="190" height="120" rx="15" fill="#172130" stroke="#40536d"/><text x="45" y="78" fill="#6d7c90" font-size="12" class="mono">OPERATORS</text><text x="45" y="111" fill="#e9eef5" font-size="20" font-weight="700">Humans + agents</text><text x="45" y="139" fill="#9baabd" font-size="14">local binary</text>
+      <rect x="285" y="45" width="205" height="120" rx="15" fill="rgba(103,169,255,.12)" stroke="#67a9ff"/><text x="310" y="78" fill="#67a9ff" font-size="12" class="mono">BOX ENTRY</text><text x="310" y="111" fill="#e9eef5" font-size="20" font-weight="700">Forced SSH</text><text x="310" y="139" fill="#9baabd" font-size="14">authenticate · authorize</text>
+      <rect x="565" y="45" width="230" height="120" rx="15" fill="rgba(86,211,139,.11)" stroke="#56d38b"/><text x="590" y="78" fill="#56d38b" font-size="12" class="mono">ONE BINARY</text><text x="590" y="111" fill="#e9eef5" font-size="20" font-weight="700">Procedural engine</text><text x="590" y="139" fill="#9baabd" font-size="14">lock · record · effect · verify</text>
+      <line x1="210" y1="105" x2="278" y2="105" stroke="#67a9ff" stroke-width="2" marker-end="url(#arrow)"/><line x1="490" y1="105" x2="558" y2="105" stroke="#67a9ff" stroke-width="2" marker-end="url(#arrow)"/>
+      <rect x="105" y="250" width="190" height="135" rx="15" fill="#121925" stroke="#40536d"/><text x="130" y="283" fill="#6d7c90" font-size="12" class="mono">DURABLE INTENT</text><text x="130" y="316" fill="#e9eef5" font-size="20" font-weight="700">Filesystem</text><text x="130" y="345" fill="#9baabd" font-size="14">strict JSON records</text><text x="130" y="368" fill="#9baabd" font-size="14">atomic current ref</text>
+      <rect x="345" y="250" width="190" height="135" rx="15" fill="#121925" stroke="#40536d"/><text x="370" y="283" fill="#6d7c90" font-size="12" class="mono">JOB LIFETIME</text><text x="370" y="316" fill="#e9eef5" font-size="20" font-weight="700">systemd</text><text x="370" y="345" fill="#9baabd" font-size="14">transient deploy job</text><text x="370" y="368" fill="#9baabd" font-size="14">boot + timer</text>
+      <rect x="585" y="250" width="190" height="135" rx="15" fill="#121925" stroke="#40536d"/><text x="610" y="283" fill="#6d7c90" font-size="12" class="mono">EXECUTION</text><text x="610" y="316" fill="#e9eef5" font-size="20" font-weight="700">Podman</text><text x="610" y="345" fill="#9baabd" font-size="14">images · containers</text><text x="610" y="368" fill="#9baabd" font-size="14">labels · inspect</text>
+      <rect x="825" y="250" width="190" height="135" rx="15" fill="#121925" stroke="#40536d"/><text x="850" y="283" fill="#6d7c90" font-size="12" class="mono">REQUEST PATH</text><text x="850" y="316" fill="#e9eef5" font-size="20" font-weight="700">Caddy</text><text x="850" y="345" fill="#9baabd" font-size="14">TLS · routes</text><text x="850" y="368" fill="#9baabd" font-size="14">atomic API reload</text>
+      <line x1="635" y1="165" x2="240" y2="242" stroke="#67a9ff" stroke-width="1.8" marker-end="url(#arrow)"/><line x1="662" y1="165" x2="466" y2="242" stroke="#67a9ff" stroke-width="1.8" marker-end="url(#arrow)"/><line x1="700" y1="165" x2="700" y2="242" stroke="#67a9ff" stroke-width="1.8" marker-end="url(#arrow)"/><line x1="735" y1="165" x2="895" y2="242" stroke="#67a9ff" stroke-width="1.8" marker-end="url(#arrow)"/>
+      <rect x="105" y="414" width="910" height="38" rx="10" fill="rgba(84,212,208,.10)" stroke="#54d4d0"/><text x="560" y="439" fill="#c4d8dc" font-size="14" text-anchor="middle"><tspan font-weight="700">Resources</tspan><tspan> — independent directories and services; bound into executions, never owned by a deploy</tspan></text>
+    </svg>
+  </div>
+  <div class="callout warn" style="margin-top:16px"><span class="eyebrow">What “daemonless” does not mean</span><p>Linux still has daemons: sshd, systemd, Podman’s runtime machinery and Caddy. It means the product adds no always-running control daemon, socket protocol, in-memory truth, or dynamic unit forest.</p></div>
+</section>
+
+<section id="manifest">
+  <div class="section-head"><div class="section-number">05</div><div>
+    <h2>The App manifest</h2>
+    <p class="section-intro">The Dockerfile owns the container interior. The manifest owns application topology on the box. The example filename is deliberately generic because the product has no name yet.</p>
+  </div></div>
+  <div class="grid-2">
+    <div class="card"><span class="label">Dockerfile owns</span><ul><li>runtime and packages</li><li>build steps and application files</li><li>filesystem inside the image</li><li>default <code>ENTRYPOINT</code>/<code>CMD</code></li><li>ordinary listening port through <code>EXPOSE</code></li></ul></div>
+    <div class="card"><span class="label"><code>app.toml</code> owns</span><ul><li>process groups and command overrides</li><li>per-process readiness and limits</li><li>preview participation</li><li>routes and Resource bindings</li><li>Version URL access policy</li><li>variables and required secret references</li></ul></div>
+  </div>
+  <div class="diagram-box good" style="margin-top:16px"><div class="diagram-title"><strong>A complete small App</strong><span>proposed shape · filename pending</span></div>
+<pre>app = "shop"
+box = "box.example.com"
+webhook = "https://hooks.example.com/app-events"
+
+[version_urls]
+access = "protected" # protected (default) | public | off
+
+[processes]
+web = { limits = { memory = "512m", cpu = 0.5 }, healthcheck = { http = "/up" } }
+api = { command = "bun api.ts", port = 3001, healthcheck = { http = "/healthz" } }
+worker = { command = "bun worker.ts", healthcheck = { command = "bun worker-health.ts" } }
+
+[routes.web]
+process = "web"
+hosts = ["shop.example.com", "www.shop.example.com"]
+paths = ["/"]
+
+[routes.api]
+process = "api"
+hosts = ["api.example.com"]
+paths = ["/"]
+
+[bindings]
+DB = "shop-db"
+FILES = "shop-files"
+
+[vars]
+LOG_LEVEL = "info"
+STRIPE_KEY = "@secret"</pre>
+  </div>
+  <div class="card flat" style="margin-top:16px">
+    <div class="rule"><strong>defaults</strong><span>Absent <code>[processes]</code> declares one process <code>web</code> running the image command. Absent <code>[routes]</code> serves <code>web</code> at <code>https://&lt;app&gt;.&lt;box-domain&gt;/</code>. Subdomains of the box domain are granted automatically — the box owns its own domain; only external hostnames need <code>domain add</code>.</span></div>
+    <div class="rule"><strong>port</strong><span>Explicit <code>port</code> wins; otherwise the image&rsquo;s single <code>EXPOSE</code>; zero or several <code>EXPOSE</code> entries is a named refusal telling the user both fixes. Never scanned, never guessed.</span></div>
+    <div class="rule"><strong>command</strong><span>Optional. Absent uses the image command. A string such as <code>"bun worker.ts"</code> is shell form; an array such as <code>["bun", "worker.ts"]</code> is exec form for distroless images or exact argv.</span></div>
+    <div class="rule"><strong>healthcheck</strong><span>Lives inside each process. HTTP and command checks both answer one question: may this execution participate in the next transition?</span></div>
+    <div class="rule"><strong>preview</strong><span>Derived unless explicit: routed processes default <code>true</code>; non-routed processes default <code>false</code>. Explicit overrides allow partial previews or an intentionally concurrent worker.</span></div>
+    <div class="rule"><strong>version_urls.access</strong><span>App-wide ingress policy, separate from process launch policy. <code>protected</code> is the default and requires the App&rsquo;s Version-URL credential (Basic Auth at the edge, §17); <code>public</code> deliberately exposes eligible Routes; <code>off</code> creates no Version URLs. Box policy may narrow a repository request but never widen it. Each eligible Route gets its own URL; a Route whose process is excluded is unavailable and never falls through to production.</span></div>
+    <div class="rule"><strong>routes</strong><span>A named Route is a matcher—<code>hosts + paths</code>—pointing to one process. Hostnames remain inert until the box grants them, preventing a repository from claiming another App’s domain. Caddy and its vocabulary stay out of the contract.</span></div>
+    <div class="rule"><strong>bindings</strong><span>Name external capabilities. The Resource kind decides whether the binding becomes a mounted path, a database URL/path, or a future service endpoint.</span></div>
+    <div class="rule"><strong>vars</strong><span>Plain values and <code>"@secret"</code> declarations live together because both materialize as environment entries. The sentinel is reserved and means the same-named secret is required when creating a Version; secret values never enter git.</span></div>
+  </div>
+  <div class="callout note" style="margin-top:16px"><span class="eyebrow">Statics are settled out of v0</span><p>Processes serve their own files (§23). Do not invent <code>guest_path</code>, <code>url_prefix</code>, extraction ownership, or a static-only lifecycle; a future static feature gets its own decision once two real Apps make the artifact and retention model explicit.</p></div>
+</section>
+
+<section id="versions">
+  <div class="section-head"><div class="section-number">06</div><div>
+    <h2>Replayable Versions</h2>
+    <p class="section-intro">A retained Version must remain startable from the box without the original repository or operator machine. This is not baggage. It is what makes create-now/deploy-later and agent handoff honest.</p>
+  </div></div>
+  <div class="callout keep"><span class="eyebrow">The exact promise</span><p><strong>A retained Version is self-describing and replayable while its referenced image, Resource grants, and secret snapshot remain retained.</strong> It is not self-contained: durable Resources and external services deliberately have their own lifecycles.</p></div>
+  <div class="diagram-box" style="margin-top:16px"><div class="diagram-title"><strong>How a Version is created</strong><span>no registry in the required path</span></div>
+<pre>repository working snapshot
+        │  content-addressed delta over pinned SSH
+        ▼
+box source cache + isolated build directory
+        │  rootful Podman / Buildah builds the Dockerfile for the box
+        ▼
+OCI image digest sha256:ab3f…
+        │  resolve manifest · ports · bindings · secret snapshot · provenance
+        ▼
+write v_92.tmp/ → fsync → rename to versions/v_92/
+        │
+        └─ Version now exists; production still has not changed</pre>
+  </div>
+  <div class="grid-3" style="margin-top:16px">
+    <div class="card flat"><span class="label">Captured</span><ul><li>OCI image digest</li><li>resolved process definitions</li><li>routes and port resolution</li><li>limits and healthchecks</li><li>vars, bindings, secret snapshot refs</li><li>creator and source provenance</li></ul></div>
+    <div class="card flat"><span class="label">Referenced, not copied</span><ul><li>Resource identity and grant</li><li>volume / SQLite bytes</li><li>external service availability</li><li>domain grant</li><li>box capacity</li></ul></div>
+    <div class="card flat"><span class="label">Never authoritative</span><ul><li>a retained container</li><li>container IP or host port</li><li>PID or health status</li><li>original local checkout</li><li>mutable image tags</li></ul></div>
+  </div>
+  <div class="diagram-box" style="margin-top:16px">
+<pre>v_92/
+  version.json          immutable resolved execution record
+  secrets/              root-only snapshot used by this Version
+  image                 text file containing sha256:ab3f…
+
+start(v_92):
+  read version.json
+  verify image digest still exists
+  verify each Resource + grant still exists
+  verify secret snapshot is complete
+  create fresh containers from the record
+  fail with the missing dependency named — never silently substitute</pre>
+  </div>
+  <div class="callout warn" style="margin-top:16px"><span class="eyebrow">Retention has meaning</span><p>Deleting a Version means giving up this replay promise. Garbage collection therefore removes its containers first, then its secret snapshot and record, and only removes an image when no retained Version references it.</p></div>
+</section>
+
+<section id="processes">
+  <div class="section-head"><div class="section-number">07</div><div>
+    <h2>Processes become containers</h2>
+    <p class="section-intro">One Version holds exactly one image digest. Every process entry is a separate execution of that image, with a different command when declared.</p>
+  </div></div>
+  <div class="diagram-box">
+<pre>                         Version v_92
+                    image sha256:ab3f…
+                              │
+             ┌────────────────┼────────────────┐
+             │                │                │
+          web process      api process      worker process
+          image CMD        bun api.ts       bun worker.ts
+             │                │                │
+             ▼                ▼                ▼
+       container web    container api    container worker
+       own PID 1        own PID 1        own PID 1
+       own cgroup       own cgroup       own cgroup
+       own logs         own logs         own logs
+       own restart      own restart      own restart</pre>
+  </div>
+  <div class="grid-2" style="margin-top:16px">
+    <div class="card"><span class="label">Correct supervision</span><h3>One failure, one restart</h3><p>If <code>bun worker.ts</code> exits, Podman observes the worker container exit and applies that container’s restart policy. The web and API containers are unaffected.</p></div>
+    <div class="card"><span class="label">What not to do</span><h3>One shell launching everything</h3><p>A script that backgrounds web and worker gives the container one PID 1 and one exit status. It does not automatically turn the shell into a correct process supervisor. Separate containers are simpler.</p></div>
+  </div>
+  <div class="callout note" style="margin-top:16px"><span class="eyebrow">Local parity without Compose</span><p>Build once, then run the same image once per process. That reproduces the execution topology without introducing a second manifest.</p></div>
+  <div class="diagram-box" style="margin-top:10px">
+<pre>podman build -t shop-local .
+podman run --rm --name shop-web -p 3000:3000 shop-local
+podman run --rm --name shop-api shop-local bun api.ts
+podman run --rm --name shop-worker shop-local bun worker.ts</pre>
+  </div>
+</section>
+
+<section id="resources">
+  <div class="section-head"><div class="section-number">08</div><div>
+    <h2>Resources and bindings</h2>
+    <p class="section-intro">A binding connects lifecycles; it does not merge them. The Version records a Resource name. The box resolves that name when an execution is created.</p>
+  </div></div>
+  <div class="tbl-wrap"><table><thead><tr><th>Kind</th><th>Durable bytes</th><th>Binding materialization</th><th>Managed behavior</th></tr></thead><tbody>
+    <tr><td><strong>volume</strong></td><td><code>resources/r_files/data/</code></td><td>idmapped mount plus a path env value</td><td>create, grant, backup policy, inspect, delete guard</td></tr>
+    <tr><td><strong>sqlite</strong></td><td><code>resources/r_db/data/database.sqlite</code></td><td>idmapped mount plus <code>DB=/resources/DB/database.sqlite</code></td><td>integrity checks, backup/restore, optional Litestream policy</td></tr>
+    <tr><td><strong>service</strong> <span class="tag open">later</span></td><td>outside the box or another App</td><td>URL / credentials / private address</td><td>grant, reachability and revocation</td></tr>
+  </tbody></table></div>
+  <div class="grid-2" style="margin-top:16px">
+    <div class="card flat"><span class="label">Why SQLite is a Resource</span><p>At the filesystem level it is a volume. At the product level it deserves an opinionated filename, integrity check, safe backup/restore workflow and a useful binding. That extra management is the difference.</p></div>
+    <div class="card flat"><span class="label">Why it is not in deploy</span><p>The same database may outlive a hundred Versions. Starting a candidate may read it; selected code may mutate it. The deployment engine records the binding but never snapshots or rewinds application data.</p></div>
+  </div>
+  <div class="callout warn" style="margin-top:16px"><span class="eyebrow">Resources and user namespaces</span><p><code>--userns=auto</code> allocates a mapping per container, so even two processes from one App may not agree on host ownership. Every granted host-backed Resource is therefore attached through an <strong>idmapped mount tailored to the receiving container</strong> (or one fixed service UID, if the real-box spike disproves idmap). Quadlet does not solve this; it can only express the mount.</p></div>
+</section>
+
+<section id="authority">
+  <div class="section-head"><div class="section-number">09</div><div>
+    <h2>State and authority</h2>
+    <p class="section-intro">Most complexity disappears when every question has exactly one source of truth. Durable intent is recorded; live facts are observed from the subsystem that owns them.</p>
+  </div></div>
+  <div class="card flat" style="padding:0;overflow:hidden">
+    <div class="authority"><div class="head">Question</div><div class="head">Authority</div><div class="head">Rule</div>
+      <div>App policy</div><div class="source">app.json</div><div>identity, retention and policy; grants live with the grantor, never the grantee</div>
+      <div>Version contents</div><div class="source">version.json</div><div>immutable resolved record plus OCI digest and secret snapshot</div>
+      <div>Production intent</div><div class="source">current</div><div>one atomic ref to an immutable Deployment record</div>
+      <div>Deployment history</div><div class="source">d_*.json</div><div>append-only decisions: target, actor, time, reason and parent</div>
+      <div>Resource identity</div><div class="source">resource.json</div><div>kind, grants and policy; bytes live beside it, not inside JSON</div>
+      <div>Domain grants</div><div class="source">domains/*.json</div><div>one record per normalized hostname; the filename itself enforces one App per host</div>
+      <div>Member identity</div><div class="source">members/m_*.json</div><div>human identity, role and registered keys; removal never erases attributed history</div>
+      <div>Agent credential</div><div class="source">credentials/c_*.json</div><div>sponsor, expiry, App scope, capabilities and revocation state</div>
+      <div>Box policy</div><div class="source">box.toml</div><div>human-owned TOML policy in /etc; never runtime status</div>
+      <div>Container status</div><div class="source">Podman inspect</div><div>PID, exit, ports, mounts, cgroups and current execution state</div>
+      <div>Managed execution</div><div class="source">Podman labels</div><div>discover by App, Version, process and spec digest</div>
+      <div>Actual routing</div><div class="source">Caddy API</div><div><code>@id</code> identifies App / Deployment / Version in active config</div>
+      <div>Command lifetime</div><div class="source">systemd + journal</div><div>transient job state and resumable output</div>
+      <div>Mutual exclusion</div><div class="source">flock</div><div>kernel releases on process death; no lock row to repair</div>
+    </div>
+  </div>
+  <div class="callout keep" style="margin-top:16px"><span class="eyebrow">No control database in v0</span><p>The filesystem is enough because the durable model is a small graph of immutable records with one canonical owner per relationship, plus one small pointer per App. Reverse views — an App&rsquo;s granted domains, a Member&rsquo;s credentials — are computed by scanning, never stored twice, so no transactional database is needed at this size. SQLite remains first-class for <em>applications</em>; it is not automatically the right control store for the product.</p></div>
+  <div class="diagram-box" style="margin-top:16px">
+<pre>/etc/ship/
+  box.toml                      # human-owned policy
+  authorized_keys               # product-managed forced-command keys
+
+/var/lib/ship/
+  apps/a_shop/
+    app.json
+    current                     # "d_40\n", replaced atomically
+    access                      # per-App Version-URL credential, root-only
+    versions/v_92/
+      version.json
+      image
+      secrets/
+    deployments/d_40.json
+  domains/shop.example.com.json # one grant per normalized hostname
+  resources/r_shop_db/
+    resource.json
+    data/database.sqlite
+  members/m_franco.json
+  credentials/c_agent_7.json
+  locks/                        # flock targets, not durable state</pre>
+  </div>
+</section>
+
+<section id="procedural">
+  <div class="section-head"><div class="section-number">10</div><div>
+    <h2>A procedural engine</h2>
+    <p class="section-intro">Deploy is a short, readable program with explicit boundaries. It is not a generic controller trying to encode candidates, warm parents, workers and rollbacks in one universal desired-state projection.</p>
+  </div></div>
+  <div class="grid-2">
+    <div class="diagram-box good"><div class="diagram-title"><strong>Use</strong><span>ordered procedure</span></div><pre>lock(app)
+resolve(version)
+start(candidateSet)
+ready(candidateSet)
+write(deployment)
+atomicSelect(deployment)
+stopParentProductionOnly()
+activateRoutes(deployment)
+startProductionOnly(version)
+watch()
+cleanup(parent)</pre></div>
+    <div class="diagram-box risk"><div class="diagram-title"><strong>Do not build</strong><span>universal convergence graph</span></div><pre>desired(app) = {
+  candidate,
+  current,
+  warmParent,
+  previewSet,
+  productionSet,
+  rollbackState,
+  bootState,
+  cleanupState,
+  ...
+}
+
+converge(observed, desired)</pre></div>
+  </div>
+  <div class="callout note" style="margin-top:16px"><span class="eyebrow">Kamal is useful evidence</span><p>Kamal is explicitly imperative: its deploy command performs ordered build, start, health-gate, proxy switch, stop and prune operations under a deployment lock. Individual “ensure” steps can be idempotent; that does not make it a generic desired-state controller. The proposed system is still different: it retains immutable box-side Versions, separates Version creation from Deployment, owns Resources, and is designed for delegated agents.</p></div>
+  <div class="card flat" style="margin-top:16px">
+    <div class="rule"><strong>Runtime package</strong><span>Owns small effect primitives: create/start/inspect/stop/remove containers, compile/load routes, write records and refs.</span></div>
+    <div class="rule"><strong>Workflow package</strong><span>Calls those primitives in visible order. Failure behavior sits beside the step that can fail.</span></div>
+    <div class="rule"><strong>Reconcile command</strong><span>Repairs final-state projections after boot or drift. It does not execute the deploy state machine or invent missing Deployments.</span></div>
+  </div>
+</section>
+
+<section id="daemonless">
+  <div class="section-head"><div class="section-number">11</div><div>
+    <h2>Daemonless control</h2>
+    <p class="section-intro">The same program is built for the operator’s machine and for Linux on the box. SSH provides the network protocol and identity entry. A forced gateway exposes typed commands, not a shell.</p>
+  </div></div>
+  <div class="diagram-box">
+<pre>local CLI
+  │
+  ├─ reads repo + app.toml
+  ├─ sends declared operation and content over pinned SSH
+  ▼
+sshd → forced command: ship _gateway
+  │
+  ├─ maps SSH key → Member or sponsored Credential
+  ├─ parses a versioned request envelope
+  ├─ authorizes action + App scope
+  ├─ validates client-supplied inputs
+  ▼
+short operation                         long operation
+run synchronously                      systemd-run transient unit
+return structured result               return operation ID, tail journal
+                                       survives SSH disconnect</pre>
+  </div>
+  <div class="grid-3" style="margin-top:16px">
+    <div class="card flat"><span class="label">No custom network server</span><p>No HTTP/gRPC listener, daemon socket, TLS stack or resident API lifecycle. The request envelope is still versioned because the laptop and box binaries can differ.</p></div>
+    <div class="card flat"><span class="label">No client authority</span><p>The client snapshots and uploads source bytes, but the box builds the image and resolves durable state, permissions, names, capacity and the final procedure. A forged client cannot skip gates.</p></div>
+    <div class="card flat"><span class="label">No fragile SSH lifetime</span><p>Deploys run in transient systemd units. Reconnecting tails the journal and reads the durable result instead of restarting the operation.</p></div>
+  </div>
+  <div class="callout note" style="margin-top:16px"><span class="eyebrow">Keys and break-glass</span><p>Product identities live in <code>/etc/ship/authorized_keys</code>, each line <code>restrict,command="ship _gateway &lt;id&gt;"</code> — <code>restrict</code> disables PTY, forwarding and rc files. sshd reads that file alongside the default and permits root login by public key only. The product rewrites its own file atomically and never touches <code>~/.ssh/authorized_keys</code>: the human&rsquo;s ordinary key there is deliberate break-glass, so the gateway is never the only path into the box. P6 tests this exact effective sshd configuration.</p></div>
+  <div class="callout keep" style="margin-top:16px"><span class="eyebrow">A dashboard is an optional client</span><p>A CLI, an agent and a dashboard use the same versioned gateway, authorization rules, workflows and records. The dashboard gets no database, read model or mutation API of its own. A hosted dashboard may add a listener later, but it remains an adapter—not a new source of truth and not required infrastructure.</p></div>
+  <div class="callout warn" style="margin-top:16px"><span class="eyebrow">Future daemon</span><p>Add a resident listener only when a real feature requires continuous product-owned work: a dashboard API, continuous health reaction, scheduling, streaming subscriptions, or sub-second automation. It can call the same workflow package later.</p></div>
+</section>
+
+<section id="deploy">
+  <div class="section-head"><div class="section-number">12</div><div>
+    <h2>The deploy procedure</h2>
+    <p class="section-intro">There is no atomic transaction spanning a filesystem, Podman, Caddy and application data. The smart model is a single durable commit point followed by idempotent activation.</p>
+  </div></div>
+  <div class="stack-gap-sm">
+    <div class="step"><div class="step-n">1</div><div><h3>Lock the App</h3><p>Take <code>flock(app)</code>. Different Apps remain concurrent. Resource-destructive operations take their own Resource lock.</p></div></div>
+    <div class="step"><div class="step-n">2</div><div><h3>Resolve and prove inputs</h3><p>Load the retained Version, image digest, secret snapshot, grants and Resources. Refuse missing dependencies before changing production.</p></div></div>
+      <div class="step"><div class="step-n">3</div><div><h3>Start candidate-safe processes</h3><p>Reuse an already-running execution only when its identity and spec digest exactly match the retained Version; otherwise create fresh containers. Wait for every process in the preview set to pass its own readiness check.</p></div></div>
+    <div class="step"><div class="step-n">4</div><div><h3>Write the decision, then move one pointer</h3><p>Create immutable <code>d_40.json</code>, fsync it, then atomically replace <code>apps/a_shop/current</code>. This is the commit point: the new Version is now production intent. Nothing affecting the parent’s production execution has changed before it.</p></div></div>
+    <div class="step"><div class="step-n">5</div><div><h3>Cut over production-only processes without overlap</h3><p>Stop the parent’s production-only processes. They remain stopped while traffic moves; no target equivalent starts early. A queue-processing gap is preferred to old and new Versions mutating live state together.</p></div></div>
+    <div class="step"><div class="step-n">6</div><div><h3>Activate the target projection</h3><p>Compile the aggregate route config from all Apps’ current refs and load it through Caddy’s blocking, rollback-on-failure API, then start and gate the target’s production-only processes. The App lock keeps deploy and reconcile from racing through this ordered projection.</p></div></div>
+    <div class="step"><div class="step-n">7</div><div><h3>Watch and finish</h3><p>Observe the bounded deploy window. On success, stop/remove obsolete executions according to retention. On a serves-error, create a rollback Deployment selecting the parent; never mutate history backwards.</p></div></div>
+  </div>
+  <div class="grid-2" style="margin-top:16px">
+    <div class="callout keep"><span class="eyebrow">Before the pointer</span><p>A failure removes candidate executions and leaves production intent and routes unchanged.</p></div>
+    <div class="callout warn"><span class="eyebrow">After the pointer</span><p>The target is authoritative. Recovery finishes its projection or records a new Deployment selecting the parent. It never guesses which side “probably won.”</p></div>
+  </div>
+  <div class="quote" style="margin-top:16px">The atomic idea is borrowed from Git refs and Nix profiles: immutable things are cheap; selection is one tiny replaceable reference.<cite>Design analogy, not implementation dependency</cite></div>
+</section>
+
+<section id="routing">
+  <div class="section-head"><div class="section-number">13</div><div>
+    <h2>Routing and Caddy</h2>
+    <p class="section-intro">Keep the repo-facing abstraction as routes. Caddy is the implementation behind it, not a second user contract and not a reason to expose proxy internals in the manifest.</p>
+  </div></div>
+  <div class="diagram-box good" style="margin-bottom:16px"><div class="diagram-title"><strong>The application-facing model</strong><span>matcher → process</span></div>
+<pre>[routes.web]
+process = "web"
+hosts = ["shop.example.com", "www.shop.example.com"]
+paths = ["/"]
+
+      (host set + path set)  ──────►  process
+
+Process owns: command · port · limits · preview · healthcheck
+Route owns:   hosts · paths · target process
+Box owns:     authority to grant a hostname
+Caddy owns:   TLS and the compiled active proxy configuration</pre>
+  </div>
+  <div class="grid-2">
+    <div class="card"><span class="label">Container side</span><h3>Loopback-published ports</h3><p>Each routed container publishes its resolved guest port to a random <code>127.0.0.1</code> host port. The runtime inspects the actual mapping; Version records never persist a host port or container IP.</p></div>
+    <div class="card"><span class="label">Proxy side</span><h3>One atomic Caddy load</h3><p>Compile all current App routes to native JSON and <code>POST /load</code> through a permissioned Unix admin socket. Tag handlers with <code>@id</code> carrying App, Deployment and Version identity.</p></div>
+  </div>
+  <div class="diagram-box" style="margin-top:16px">
+<pre>request https://shop.example.com
+              │
+              ▼
+         host Caddy
+  @id = app:a_shop/deployment:d_40/version:v_92/process:web
+              │
+              ▼
+      127.0.0.1:43127
+              │
+              ▼
+  container v_92/web :3000</pre>
+  </div>
+  <div class="card flat" style="margin-top:16px">
+    <div class="rule"><strong>Caddy</strong><span>Stays. Its API blocks until reload succeeds, preserves the previous config on failure, supports durable resume, and already owns automatic TLS.</span></div>
+    <div class="rule"><strong>Traefik</strong><span><span class="tag no">no</span> Container-label discovery fights explicit selection: “container exists” must not mean “production receives traffic.” Kamal left Traefik for the same imperative/declarative mismatch.</span></div>
+    <div class="rule"><strong>Docker proxy plugin</strong><span><span class="tag no">no</span> A Podman socket grants enormous authority and label-driven routing hides the production pointer inside container state.</span></div>
+    <div class="rule"><strong>Raw Caddy config</strong><span><span class="tag no">no App UX</span> The product compiles the subset it supports. Escape hatches belong at box scope, not in every repository.</span></div>
+    <div class="rule"><strong>Proxy options</strong><span><span class="tag open">later, by need</span> Do not copy Kamal or Caddy wholesale. If a real App needs buffering or response timeouts, place a setting at the narrowest honest scope—Route when it varies by matcher, App HTTP defaults when it does not.</span></div>
+  </div>
+  <div class="callout warn" style="margin-top:16px"><span class="eyebrow">A small global critical section</span><p>Different Apps deploy concurrently, but aggregate Caddy generation/load takes a short global edge <code>flock</code>. That prevents two App operations from overwriting each other’s route update. Optimistic ETags are cleverer and unnecessary on one box.</p></div>
+  <div class="callout warn" style="margin-top:10px"><span class="eyebrow">Certificates: one wildcard for the box domain</span><p>App defaults and Version URLs are single labels under the box domain by design (<code>v-92--web--shop.box.example.com</code>), so one <code>*.box.example.com</code> wildcard covers them all. Per-name issuance would exhaust Let&rsquo;s Encrypt&rsquo;s ~50 certificates per registered domain per week and publish every Version hostname to Certificate Transparency logs — protected URLs would be publicly enumerable. Wildcards require DNS-01, and stock Caddy ships no DNS provider modules: <code>box setup</code> installs a Caddy build with the right module, and the DNS API token is a box-scope infrastructure secret. Fallback: an operator-supplied wildcard certificate. With neither, Version URLs remain unavailable while custom production domains keep ordinary per-name certificates. Proven in P3.</p></div>
+</section>
+
+<section id="workers">
+  <div class="section-head"><div class="section-number">14</div><div>
+    <h2>Workers and preview safety</h2>
+    <p class="section-intro">HTTP candidates are harmless until routed. Workers, cron and consumers can mutate production the instant they start. The default must protect developers and agents who did not notice that distinction.</p>
+  </div></div>
+  <div class="grid-2">
+    <div class="diagram-box good"><div class="diagram-title"><strong>Default</strong><span>non-routed preview = false</span></div><pre>version start v_92
+  start web
+  do not start worker
+
+deploy v_92
+  select v_92
+  stop v_91/worker
+  move traffic to v_92
+  start v_92/worker
+  brief processing gap
+  never two consumers by accident</pre></div>
+    <div class="diagram-box risk"><div class="diagram-title"><strong>Explicit opt-in</strong><span>worker preview = true</span></div><pre>version start v_92
+  start web
+  start worker
+
+WARNING: v_92/worker may run concurrently
+with production and can mutate bound
+Resources or external systems.</pre></div>
+  </div>
+  <div class="callout kill" style="margin-top:16px"><span class="eyebrow">Automation-safe warning</span><p>The CLI prints the concurrent-side-effect warning as a prominent red block and in structured output. It does not prompt interactively: <code>preview = true</code> in reviewed configuration is the authorization.</p></div>
+  <div class="callout note" style="margin-top:10px"><span class="eyebrow">Version URL safety</span><p>A routed process does not become a separate environment when it runs before selection. Its Version URL reaches the same captured bindings, including production Resources unless the Version deliberately names others. Access protection controls <em>who may invoke it</em>; it does not clone or sandbox data. This is why protected is the default and public exposure must be explicit.</p></div>
+  <div class="card flat" style="margin-top:16px">
+    <div class="rule"><strong>Healthcheck</strong><span>HTTP for routed processes, command form for workers when useful. Absent means a bounded “container remains running” check, not infinite readiness.</span></div>
+    <div class="rule"><strong>Rollback</strong><span>Restore traffic to the parent immediately, then recreate/start its production-only processes and gate them. “Instant rollback” guarantees traffic restoration, not worker resurrection.</span></div>
+    <div class="rule"><strong>Rollback failure</strong><span>If the parent worker fails to become ready, the App is routed on the parent but worker-degraded. Report exactly that state; do not restore the child worker and create a split-Version production.</span></div>
+  </div>
+</section>
+
+<section id="recovery">
+  <div class="section-head"><div class="section-number">15</div><div>
+    <h2>Recovery and reboot</h2>
+    <p class="section-intro">Production intent is the atomic current ref. Podman and Caddy are projections. Recovery reads the ref and repairs only that final state.</p>
+  </div></div>
+  <div class="grid-3">
+    <div class="card flat"><span class="label">Process crash</span><h3>Podman restart policy</h3><p>A container’s own policy handles ordinary exits. The system observes it later; it does not need a resident supervisor to duplicate Podman.</p></div>
+    <div class="card flat"><span class="label">Power cycle</span><h3>One boot barrier</h3><p>A fixed systemd service orders boot recovery before normal serving is declared ready. It inspects current refs, starts missing executions and recompiles routes.</p></div>
+    <div class="card flat"><span class="label">Drift / cleanup</span><h3>One timer</h3><p>A fixed timer runs the same <code>_reconcile</code> command for final-state repair, orphan reaping, retention and honest degradation reports.</p></div>
+  </div>
+  <div class="diagram-box" style="margin-top:16px">
+<pre>VERSION  CREATED BY     SPONSORED BY  RUNNING   PRODUCTION
+v_92     deploy-bot     franco        web       yes
+v_91     franco         —             web       parent
+
+actor_id   = c_deploy_bot     # who performed the action
+sponsor_id = m_franco         # who granted that agent authority</pre>
+  </div>
+  <div class="callout keep" style="margin-top:16px"><span class="eyebrow">Why no per-Version Quadlet</span><p>Quadlet is capable, but dynamic generated unit files create a second configuration format and a resurrection hazard when stale files survive deleted Versions. systemd should own fixed ordering and job lifetime; the product should own changing topology.</p></div>
+  <div class="callout note" style="margin-top:10px"><span class="eyebrow">Reconcile is intentionally boring</span><p>It accepts no candidate, watch window or warm parent. It reads the already-committed <code>current</code> refs and makes Podman and Caddy match them. If no Deployment record was committed, reconcile has no authority to finish or invent that deploy.</p></div>
+  <div class="diagram-box" style="margin-top:16px">
+<pre>boot / timer
+  read every App current ref
+  verify referenced Deployment + Version
+  discover managed containers by labels
+  create/start missing current processes
+  stop stale production-only processes
+  inspect actual loopback ports
+  compile all routes
+  Caddy POST /load
+  report degraded processes or missing dependencies
+  reap only objects proven unreferenced</pre>
+  </div>
+  <div class="callout warn" style="margin-top:16px"><span class="eyebrow">Must be proved on the real box</span><p>The exact ordering with <code>podman-restart.service</code>, restart-policy semantics after explicit stop, Caddy resume and a power cut is an implementation gate. The design chooses one fixed boot barrier; it does not pretend the unit directives are already verified.</p></div>
+</section>
+
+<section id="identity">
+  <div class="section-head"><div class="section-number">16</div><div>
+    <h2>Humans and agents</h2>
+    <p class="section-intro">Agent-native means a credential can act independently, every effect has attributable identity, and dangerous capabilities are scoped and reversible. It does not mean inventing a company directory.</p>
+  </div></div>
+  <div class="grid-3">
+    <div class="card"><span class="label">Member</span><h3>Human identity</h3><p>Owns or participates in the box. Adds sponsored agent credentials. Its SSH key maps through the forced gateway to an immutable Member ID.</p></div>
+    <div class="card"><span class="label">Credential</span><h3>Agent identity</h3><p>Has its own key, sponsor, expiry, App scope and capability set. It is never a copy of the human’s private key and never receives an interactive shell.</p></div>
+    <div class="card"><span class="label">Record</span><h3>Every durable action</h3><p>Version and Deployment records carry actor ID, timestamp, source metadata and optional message. Revocation does not erase history.</p></div>
+  </div>
+  <div class="tbl-wrap" style="margin-top:16px"><table><thead><tr><th>Action class</th><th>Default agent capability</th><th>Reason</th></tr></thead><tbody>
+    <tr><td>inspect, logs, create Version, start/stop non-production Version</td><td><span class="tag settled">allow by App scope</span></td><td>reversible and necessary for autonomous testing</td></tr>
+    <tr><td>version run — one-shot command with the Version&rsquo;s bindings</td><td><span class="tag settled">allow by App scope</span></td><td>agents need migrations and jobs; every invocation prints the concurrent side-effect warning</td></tr>
+    <tr><td>deploy retained Version, roll back to parent</td><td><span class="tag settled">explicit grant</span></td><td>production-changing but bounded and attributable</td></tr>
+    <tr><td>write/rotate secrets, grant domains or Resources</td><td><span class="tag prove">narrow grant</span></td><td>changes capability boundaries or future Version contents</td></tr>
+    <tr><td>delete Resource, remove final owner, change box trust</td><td><span class="tag no">human-only v0</span></td><td>irreversible or expands authority beyond an App</td></tr>
+  </tbody></table></div>
+  <div class="callout note" style="margin-top:16px"><span class="eyebrow">Autonomous, not sovereign</span><p>An agent acts without interactive human approval inside its granted capabilities, but a Member remains its root of trust. Store actor and sponsor as separate immutable facts; never collapse them into a composite identity. Keep Member small—no teams, organizations or approval workflow until a concrete case demands one.</p></div>
+</section>
+
+<section id="secrets">
+  <div class="section-head"><div class="section-number">17</div><div>
+    <h2>Secrets and isolation</h2>
+    <p class="section-intro">The security boundary is root on the box. The useful work is preventing accidental disclosure, cross-App access and ambiguous deletion promises—not pretending root cannot inspect a process it owns.</p>
+  </div></div>
+  <div class="grid-2">
+    <div class="card flat"><span class="label">Secret lifecycle</span><ol><li>A Member writes a value through the forced gateway.</li><li>The box stores it in a root-owned file.</li><li>Version creation snapshots required values into the immutable Version directory.</li><li>Container creation injects them as environment values.</li><li>Old snapshots remain while their Versions remain retained.</li></ol></div>
+    <div class="card flat"><span class="label">Honest operator semantics</span><ul><li><code>secret rm KEY</code> stops future Versions from carrying it.</li><li>It does not erase retained Version snapshots.</li><li>It does not remove values from existing Podman container records.</li><li>Rotation preserves the old value for retained rollback by design.</li><li>Root can read container config and process environments.</li></ul></div>
+  </div>
+  <div class="callout warn" style="margin-top:16px"><span class="eyebrow">This is a store</span><p>“Store” means root-owned box files and per-Version snapshots, not a new secrets daemon. Kamal also materializes secrets for container launch; this design is stricter in UX because it never offers a command that prints secret values back to an operator.</p></div>
+  <div class="card flat" style="margin-top:16px">
+    <div class="rule"><strong>Execution isolation</strong><span>Run every container in an automatic user namespace. Podman allocates these mappings per container, so web and worker from the same App may differ. Never mount another App’s private directories.</span></div>
+    <div class="rule"><strong>Shared Resource</strong><span>Grant explicitly and mount idmapped. A grant is authorization; filesystem mapping is the enforcement mechanism.</span></div>
+    <div class="rule"><strong>Admin sockets</strong><span>Caddy and any Podman API endpoint are root-only Unix sockets. App containers never receive them.</span></div>
+    <div class="rule"><strong>Container labels</strong><span>Identity only: managed, App, Version, process and spec digest. Never secrets, full manifest content or mutable production selection.</span></div>
+    <div class="rule"><strong>Version-URL credential</strong><span>Per-App shared capability, not identity-aware authentication: plaintext in a root-owned App file, bcrypt hash compiled into Caddy&rsquo;s Basic Auth config, retrieved or rotated through the gateway by App-authorized identities. Revoking an agent does not invalidate a password it copied; rotating the App credential does. Scoped per App so a credential for one App reaches no other App&rsquo;s Versions.</span></div>
+  </div>
+</section>
+
+<section id="box-config">
+  <div class="section-head"><div class="section-number">18</div><div>
+    <h2>Box configuration</h2>
+    <p class="section-intro">Yes: one human-owned box config is useful, in the same spirit as an OpenClaw-style local configuration file. It is policy and defaults, not a mirror of reality.</p>
+  </div></div>
+  <div class="grid-2">
+    <div class="diagram-box good"><div class="diagram-title"><strong><code>/etc/ship/box.toml</code></strong><span>human-owned · declarative</span></div><pre>storage_root = "/var/lib/ship"
+webhook = "https://hooks.example.com/box-events"
+
+[default_limits]
+memory = "512m"
+cpu = 1
+
+[retention]
+versions = 10
+parents_for = "24h"
+
+[edge]
+admin_socket = "/run/caddy/admin.sock"
+
+[backup]
+destination = "r2-main"</pre></div>
+    <div class="diagram-box risk"><div class="diagram-title"><strong>Never put here</strong><span>observed or secret state</span></div><pre>current_version = "v_92"    # no
+container_ip = "10.88.0.7"  # no
+host_port = 43127           # no
+worker_pid = 9182           # no
+healthy = true              # no
+API_KEY = "secret"          # absolutely no</pre></div>
+  </div>
+  <div class="callout keep" style="margin-top:16px"><span class="eyebrow">Settled: humans write TOML, machines write JSON</span><p><code>app.toml</code> and <code>box.toml</code> are the only human-authored files; every box-side record is strict JSON. JSON5 is not used. The CLI&rsquo;s <code>box config set</code>/<code>unset</code> rewrite the canonical TOML atomically and must preserve comments; if comment-preserving TOML editing proves impractical in Go, v0 narrows to show/validate plus manual edit — never silent clobbering of a human-owned file.</p></div>
+</section>
+
+<section id="commands">
+  <div class="section-head"><div class="section-number">19</div><div>
+    <h2>The command language</h2>
+    <p class="section-intro">The executable is <code>ship</code>. This is the complete proposed surface, derived from the nouns and operational boundaries rather than shortened to a few examples.</p>
+  </div></div>
+  <div class="diagram-box good">
+    <div class="diagram-title"><strong>The daily loop</strong><span>three commands under pressure</span></div>
+<pre>$ ship                  # create a Version and deploy it
+$ ship logs -f          # observe production
+$ ship rollback         # select the previous production Version</pre>
+  </div>
+
+  <h3 style="margin-top:20px">Build and activate</h3>
+  <div class="card flat">
+    <div class="rule"><strong><code>ship</code></strong><span>Alias for <code>ship deploy</code>. <span class="tag settled">agent</span></span></div>
+    <div class="rule"><strong><code>deploy [v]</code></strong><span>Without an argument, create a Version then deploy it. With a Version ID, perform the same health-gated procedure using that retained Version. <span class="tag settled">agent</span></span></div>
+    <div class="rule"><strong><code>rollback</code></strong><span>Create a new Deployment selecting the Version from the previous Deployment. No argument by design: this is the command used under pressure. <span class="tag settled">agent</span></span></div>
+    <div class="rule"><strong><code>restart</code></strong><span>Recreate fresh production containers from the current Version and gate them normally. Nothing rebuilds and no new Version is created. <span class="tag settled">agent</span></span></div>
+  </div>
+
+  <h3 style="margin-top:20px">Versions</h3>
+  <div class="card flat">
+    <div class="rule"><strong><code>version create</code></strong><span>Build and retain an immutable Version; start its preview set; production remains untouched. <span class="tag settled">agent</span></span></div>
+    <div class="rule"><strong><code>version list</code></strong><span>ID, digest, creator, sponsor, creation time, running processes and production/parent state. <code>--json</code>. <span class="tag settled">agent</span></span></div>
+    <div class="rule"><strong><code>version inspect &lt;v&gt;</code></strong><span>The complete resolved Version record plus current observed executions and named missing dependencies. <code>--json</code>. <span class="tag settled">agent</span></span></div>
+    <div class="rule"><strong><code>version start &lt;v&gt;</code></strong><span>Run its preview-participating processes without moving production. Warn prominently for every non-routed <code>preview = true</code> process. <span class="tag settled">agent</span></span></div>
+    <div class="rule"><strong><code>version stop &lt;v&gt;</code></strong><span>Remove that Version’s executions. Refuse when it is production; the immutable Version remains replayable. <span class="tag settled">agent</span></span></div>
+    <div class="rule"><strong><code>version run &lt;v&gt; -- &lt;cmd&gt;</code></strong><span>One-shot container from the retained Version with its bindings and secrets — no route, no restart policy, foreground, exit code and logs returned. Migrations and seeds live here; a future release hook reuses this primitive. Prints the same red warning as <code>preview = true</code>: it can mutate bound Resources beside running production. <span class="tag settled">agent</span></span></div>
+    <div class="rule"><strong><code>version access [--rotate]</code></strong><span>Show or rotate the App&rsquo;s Version-URL credential (§17). Rotation loads the new hash into Caddy synchronously and returns success only once the old credential is refused. <span class="tag settled">agent</span></span></div>
+  </div>
+
+  <h3 style="margin-top:20px">Apps</h3>
+  <div class="card flat">
+    <div class="rule"><strong><code>app create &lt;n&gt;</code></strong><span>Create App identity explicitly; never as a side effect of a typo or upload. <span class="tag settled">agent</span></span></div>
+    <div class="rule"><strong><code>app list</code></strong><span>Apps, current Deployment and Version, domains and degradation. <code>--json</code>. <span class="tag settled">agent</span></span></div>
+    <div class="rule"><strong><code>app inspect &lt;n&gt;</code></strong><span>Durable App policy, current ref, granted capabilities and observed production projection. <code>--json</code>. <span class="tag settled">agent</span></span></div>
+    <div class="rule"><strong><code>app limits &lt;n&gt;</code></strong><span>Set the box-side memory/CPU ceiling that the manifest may only narrow. <span class="tag prove">human</span></span></div>
+    <div class="rule"><strong><code>app remove &lt;n&gt;</code></strong><span>Remove App records, Versions and executions. Never remove independently named Resources. Guarded. <span class="tag prove">human</span></span></div>
+  </div>
+
+  <h3 style="margin-top:20px">Resources</h3>
+  <div class="card flat">
+    <div class="rule"><strong><code>resource create &lt;kind&gt; &lt;n&gt;</code></strong><span>Create <code>volume</code> or <code>sqlite</code>. A binding links to an existing Resource; it never creates one. <span class="tag settled">agent</span></span></div>
+    <div class="rule"><strong><code>resource list</code></strong><span>Name, kind, size, grants, integrity and last backup. <code>--json</code>. <span class="tag settled">agent</span></span></div>
+    <div class="rule"><strong><code>resource inspect &lt;n&gt;</code></strong><span>Policy, grants, path/service materialization and observed backup/integrity state. Never print secret credentials. <span class="tag settled">agent</span></span></div>
+    <div class="rule"><strong><code>resource grant &lt;n&gt; --app &lt;a&gt;</code></strong><span>Authorize one App to bind it; <code>revoke</code> removes that authority for future executions. <span class="tag prove">human</span></span></div>
+    <div class="rule"><strong><code>resource fork &lt;n&gt; &lt;new&gt;</code></strong><span>SQLite: create a consistent independent Resource for testing or a sibling App. <span class="tag prove">human</span></span></div>
+    <div class="rule"><strong><code>resource restore &lt;n&gt;</code></strong><span>SQLite point-in-time restore through the Resource’s backup contract. Guarded and explicitly data-changing. <span class="tag prove">human</span></span></div>
+    <div class="rule"><strong><code>resource remove &lt;n&gt;</code></strong><span>Refuse while any App is granted. The bytes are the irrecoverable object. <span class="tag prove">human</span></span></div>
+  </div>
+
+  <h3 style="margin-top:20px">Secrets and domains</h3>
+  <div class="grid-2">
+    <div class="card flat"><span class="label">Secrets</span>
+      <div class="rule"><strong><code>secret set KEY</code></strong><span>Read from stdin only. Affects future Versions, never retained ones. <span class="tag prove">human</span></span></div>
+      <div class="rule"><strong><code>secret set --from .env</code></strong><span>Atomic bulk import and disaster-recovery path. Values never appear in arguments or output. <span class="tag prove">human</span></span></div>
+      <div class="rule"><strong><code>secret remove KEY</code></strong><span>Stop future Versions carrying it; retained snapshots and existing container records remain. <span class="tag prove">human</span></span></div>
+      <div class="rule"><strong><code>secret list</code></strong><span>Names, set times and safe fingerprints only—never values. <span class="tag settled">agent</span></span></div>
+    </div>
+    <div class="card flat"><span class="label">Domains</span>
+      <div class="rule"><strong><code>domain add &lt;host&gt; --app &lt;a&gt;</code></strong><span>Grant a contested hostname declared by a Route; optional primary/redirect behavior. <span class="tag prove">human</span></span></div>
+      <div class="rule"><strong><code>domain remove &lt;host&gt;</code></strong><span>Revoke the grant and recompile active routes immediately. <span class="tag prove">human</span></span></div>
+      <div class="rule"><strong><code>domain list</code></strong><span>Host, App and primary/redirect state. <code>--json</code>. <span class="tag settled">agent</span></span></div>
+    </div>
+  </div>
+
+  <h3 style="margin-top:20px">Observe and resume</h3>
+  <div class="card flat">
+    <div class="rule"><strong><code>ps</code></strong><span>Every managed execution: App, Version, process, state, loopback address and resource usage against its limit. <code>--json</code>. <span class="tag settled">agent</span></span></div>
+    <div class="rule"><strong><code>logs [-f]</code></strong><span>Read journald, optionally scoped by App, Version and process. Disconnect leaves no remote follower. <span class="tag settled">agent</span></span></div>
+    <div class="rule"><strong><code>deployment list</code></strong><span>Immutable production selections: Deployment, Version, parent, actor, sponsor, time and reason. <code>--json</code>. <span class="tag settled">agent</span></span></div>
+    <div class="rule"><strong><code>operation inspect &lt;op&gt;</code></strong><span>Transient unit state, procedure stage, result and the current production truth. <code>--json</code>. <span class="tag settled">agent</span></span></div>
+    <div class="rule"><strong><code>operation logs [-f] &lt;op&gt;</code></strong><span>Resume the journal for a long operation after SSH or client loss. <span class="tag settled">agent</span></span></div>
+    <div class="rule"><strong><code>export --json</code></strong><span>The complete durable control model as one read-only document; observed Podman/Caddy state remains clearly separated. <span class="tag settled">agent</span></span></div>
+  </div>
+
+  <h3 style="margin-top:20px">Box and identity</h3>
+  <div class="grid-2">
+    <div class="card flat"><span class="label">Box</span>
+      <div class="rule"><strong><code>box setup &lt;ssh&gt;</code></strong><span>Install prerequisites and the box binary, establish trust and write initial policy. Rerunning is an idempotent setup procedure, not runtime convergence. <span class="tag prove">human</span></span></div>
+      <div class="rule"><strong><code>box add &lt;target&gt;</code></strong><span>Establish trust and local registration from another operator machine. <span class="tag prove">human</span></span></div>
+      <div class="rule"><strong><code>box config</code></strong><span>Show value/default/source and validate; <code>set</code> and <code>unset</code> rewrite canonical <code>box.toml</code> atomically (comment-preservation rule in §18). <span class="tag prove">human</span></span></div>
+      <div class="rule"><strong><code>box domain set</code></strong><span>Set the default box domain from which App URLs derive. <span class="tag prove">human</span></span></div>
+      <div class="rule"><strong><code>box webhook &lt;url&gt;</code></strong><span>Configure box events separately from each App’s webhook. <span class="tag prove">human</span></span></div>
+      <div class="rule"><strong><code>box repin &lt;box&gt;</code></strong><span>Deliberately replace a host pin after verified rebuild/recovery. <span class="tag prove">human</span></span></div>
+      <div class="rule"><strong><code>box forget &lt;box&gt;</code></strong><span>Remove only this client’s registration and host pin; the server is untouched. <span class="tag settled">agent</span></span></div>
+      <div class="rule"><strong><code>box list</code></strong><span>Boxes known to this client. Displayed for discovery, never used as an ambient target. <span class="tag settled">agent</span></span></div>
+    </div>
+    <div class="card flat"><span class="label">Members and credentials</span>
+      <div class="rule"><strong><code>member add &lt;n&gt;</code></strong><span>Create a human identity and register its key. <span class="tag prove">human</span></span></div>
+      <div class="rule"><strong><code>member list</code></strong><span>Members, roles, registered keys and sponsored credential count. <code>--json</code>. <span class="tag settled">agent</span></span></div>
+      <div class="rule"><strong><code>member remove &lt;n&gt;</code></strong><span>Revoke the Member and sponsored credentials; refuse removal of the final owner. <span class="tag prove">human</span></span></div>
+      <div class="rule"><strong><code>credential add &lt;n&gt;</code></strong><span>Create a sponsored agent key with expiry, App scope and explicit capabilities. <span class="tag prove">human</span></span></div>
+      <div class="rule"><strong><code>credential list</code></strong><span>Agent identity, sponsor, expiry, scope, capabilities and revocation state. <code>--json</code>. <span class="tag settled">agent</span></span></div>
+      <div class="rule"><strong><code>credential revoke &lt;n&gt;</code></strong><span>End future authority immediately without erasing attributed history. <span class="tag prove">human</span></span></div>
+    </div>
+  </div>
+
+  <div class="card flat" style="margin-top:16px">
+    <div class="rule"><strong>Structured output</strong><span>Every inspect/list/procedure command supports stable JSON. Human output is a projection, never the only explanation of a state.</span></div>
+    <div class="rule"><strong>Explicit target</strong><span>The App manifest names the box. No ambient “currently selected box” silently changes the meaning of a deploy.</span></div>
+    <div class="rule"><strong>Operation ID</strong><span>Long commands return a durable ID backed by a transient unit and journal, so reconnect, status and logs refer to the same work.</span></div>
+    <div class="rule"><strong>Deployment ID</strong><span>A Deployment is still a noun: it records a production selection. The ID must not become a mutable object with its own lifecycle machinery.</span></div>
+    <div class="rule"><strong>No daemon command</strong><span>The box-side gateway, transient jobs, boot service and timer are internal entrypoints. There is no resident product daemon for a user to start or manage.</span></div>
+  </div>
+</section>
+
+<section id="build">
+  <div class="section-head"><div class="section-number">20</div><div>
+    <h2>What to build</h2>
+    <p class="section-intro">Build a thin vertical path first. Avoid scaffolding packages for future abstractions. Each phase must end in an observable system behavior on a real Linux box.</p>
+  </div></div>
+  <div class="stack-gap-sm">
+    <div class="phase" data-phase="0"><h3>Seven disposable proof spikes</h3><p>Before the product skeleton: process fan-out/restart, idmapped shared Resource, Caddy loopback activation plus the DNS-01 wildcard, power-cycle boot barrier, transient deploy survival after SSH disconnect, root gateway confinement, and working-tree source transfer.</p></div>
+    <div class="phase" data-phase="1"><h3>One App, one process, one route</h3><p>Forced SSH request, per-App flock, immutable Version JSON, direct Podman create/start, HTTP readiness, Deployment record, atomic current ref and Caddy API switch.</p></div>
+    <div class="phase" data-phase="2"><h3>Retained Versions and recovery</h3><p>Start/stop old Versions from box records, rollback Deployment, parent retention, labels, inspect, reboot reconcile and orphan reaping.</p></div>
+    <div class="phase" data-phase="3"><h3>Multiple processes</h3><p>One image fan-out, per-process limits/checks/logs, preview defaults, safe worker cutover and degraded rollback reporting.</p></div>
+    <div class="phase" data-phase="4"><h3>Resources and secrets</h3><p>Volume and SQLite directories, grants, idmapped mounts, root-only secret store, Version snapshots, backup/restore and deletion guards.</p></div>
+    <div class="phase" data-phase="5"><h3>Agent identities</h3><p>Members, sponsored credentials, App scope, expiry/revocation, structured output and attribution in every Version/Deployment record.</p></div>
+  </div>
+  <div class="grid-3" style="margin-top:16px">
+    <div class="card flat"><span class="label">Complexity budget</span><h3>5–7k production Go lines</h3><p>A budget, not a measurement. Excludes tests and vendored/generated code. If v0 clearly exceeds it, stop and identify which model boundary leaked.</p><div class="meter"><span style="width:58%"></span></div></div>
+    <div class="card flat"><span class="label">Package budget</span><h3>About eight cohesive packages</h3><p>records, manifest, runtime, edge, resources, identity, transport and workflows. Split by owned capability, not one package per noun per layer.</p></div>
+    <div class="card flat"><span class="label">Mechanism budget</span><h3>One path per effect</h3><p>One container builder, one Caddy compiler, one atomic record writer, one authorization gate, one final-state reconcile path.</p></div>
+  </div>
+</section>
+
+<section id="proof">
+  <div class="section-head"><div class="section-number">21</div><div>
+    <h2>What must be proven</h2>
+    <p class="section-intro">These are not implementation details to discover after the architecture is committed. Each proof has a concrete exit condition.</p>
+  </div></div>
+  <div class="tbl-wrap"><table><thead><tr><th>Spike</th><th>Question</th><th>Exit condition</th><th>Fallback</th></tr></thead><tbody>
+    <tr><td><strong>P1 · fan-out</strong></td><td>Can one digest run web + worker independently with direct Podman calls?</td><td>Killing worker restarts only worker; logs and cgroups stay separate.</td><td>None needed; this is basic OCI behavior.</td></tr>
+    <tr><td><strong>P2 · idmap</strong></td><td>Can containers with different <code>--userns=auto</code> mappings safely share one Resource?</td><td>Web and worker—and two granted Apps—read/write intended paths; neither sees unrelated App data; ownership survives restart.</td><td>Fixed service UID/GID with documented isolation tradeoff.</td></tr>
+    <tr><td><strong>P3 · edge</strong></td><td>Can Caddy route to loopback ports, switch atomically, and hold a DNS-01 wildcard for the box domain?</td><td>Repeated load/fail/reload never serves a failed candidate or loses another App’s route; <code>*.box.example.com</code> issues and renews through the provider module; Version URLs trigger no per-name issuance.</td><td>Routing: explicit host ports from a box range. TLS: operator-supplied wildcard; with neither, Version URLs stay unavailable while production domains work.</td></tr>
+    <tr><td><strong>P4 · boot</strong></td><td>Can one fixed barrier prevent stale workers and restore current intent?</td><td>Power cut at each deploy phase boots to exactly the current Deployment or a named degraded state.</td><td>Disable automatic Podman restart; boot reconcile creates current containers itself.</td></tr>
+    <tr><td><strong>P5 · job</strong></td><td>Does a transient deploy survive SSH loss and remain inspectable?</td><td>Disconnect during watch; job finishes; reconnect tails complete journal and reads result.</td><td>Small spool runner, still non-resident between operations.</td></tr>
+    <tr><td><strong>P6 · gateway</strong></td><td>Does the root forced-command gateway confine product keys under the exact effective sshd configuration?</td><td>Product keys in <code>/etc/ship/authorized_keys</code> reach only the gateway — no PTY, forwarding or shell; the break-glass key is unaffected; atomic rewrites never lock the box.</td><td>Unprivileged user plus one exact-path NOPASSWD sudoers entry for the gateway.</td></tr>
+    <tr><td><strong>P7 · transfer</strong></td><td>Can the working tree ship as git objects with exact build parity?</td><td>A temp index populated from the explicit <code>.dockerignore</code>-filtered list (<code>git update-index</code>, not <code>git add</code>) reproduces the identical tree hash on the box, dirty and untracked files included exactly as a local build would see them; repeat transfers stay incremental.</td><td>Compressed tar of the same filtered context over the same gateway.</td></tr>
+  </tbody></table></div>
+  <div class="callout kill" style="margin-top:16px"><span class="eyebrow">Stop condition</span><p>If the same state ambiguity needs a third recovery branch, the model is wrong. Do not add another error type. Return to the commit point and source-of-truth table.</p></div>
+</section>
+
+<section id="invariants">
+  <div class="section-head"><div class="section-number">22</div><div>
+    <h2>Invariants and refusals</h2>
+    <p class="section-intro">These are the constraints that keep the implementation smaller. Violating one may make a feature look easier locally while making the whole system harder to reason about.</p>
+  </div></div>
+  <div class="card flat">
+    <div class="rule"><strong>Immutable Version</strong><span>A Version record, image digest, resolved config and secret snapshot never change after creation.</span></div>
+    <div class="rule"><strong>One selection ref</strong><span>An App has exactly one atomic <code>current</code> ref. A Deployment record is immutable history, not mutable desired state.</span></div>
+    <div class="rule"><strong>Resource independence</strong><span>No deploy, rollback, Version deletion or candidate cleanup mutates Resource bytes.</span></div>
+    <div class="rule"><strong>No implicit background preview</strong><span>Non-routed processes do not start for a non-production Version unless configuration explicitly opts in.</span></div>
+    <div class="rule"><strong>Fresh execution</strong><span>Starting a retained Version recreates containers from its record. Containers are disposable observations, not durable packages.</span></div>
+    <div class="rule"><strong>Box decides</strong><span>Security-critical planning, grants, capacity and final effects are computed and checked on the box.</span></div>
+    <div class="rule"><strong>Existing owner wins</strong><span>Podman owns execution, Caddy owns active routing, journald owns logs, systemd owns jobs, flock owns locks.</span></div>
+    <div class="rule"><strong>Honest deletion</strong><span>Commands state whether they affect future Versions, retained snapshots, live containers, images or Resource bytes.</span></div>
+  </div>
+  <div class="grid-4" style="margin-top:16px">
+    <div class="callout kill"><span class="eyebrow">No Compose</span><p>No second application topology or local mini-platform.</p></div>
+    <div class="callout kill"><span class="eyebrow">No Quadlet forest</span><p>No generated unit per App / Version / process.</p></div>
+    <div class="callout kill"><span class="eyebrow">No control DB v0</span><p>No mirror of facts already owned elsewhere.</p></div>
+    <div class="callout kill"><span class="eyebrow">No proxy discovery</span><p>Container existence never implies production routing.</p></div>
+  </div>
+</section>
+
+<section id="open">
+  <div class="section-head"><div class="section-number">23</div><div>
+    <h2>Decisions and gates</h2>
+    <p class="section-intro">Converged 2026-08-03 after three review rounds. Settled items are paper-final; gated items name the spike that closes them and its fallback. Nothing is vaguely postponed.</p>
+  </div></div>
+  <div class="card flat">
+    <div class="rule"><strong><span class="tag settled">settled</span> ports &amp; defaults</strong><span>Explicit <code>port</code> → the image&rsquo;s single <code>EXPOSE</code> → refuse, naming both fixes. Absent <code>[processes]</code> declares one <code>web</code> process on the image command; absent <code>[routes]</code> serves it at <code>https://&lt;app&gt;.&lt;box-domain&gt;/</code>. Box-domain subdomains are auto-granted; only external hostnames need <code>domain add</code>.</span></div>
+    <div class="rule"><strong><span class="tag settled">settled</span> Version URL protection</strong><span>Per-App Basic Auth at the edge (§17): Caddy-native, fails closed, vanishes with the route, and scoped so an agent authorized for one App reaches only that App&rsquo;s Versions. <code>protected</code> stays the contract default; Version URLs are simply not created until the gate and the P3 wildcard exist.</span></div>
+    <div class="rule"><strong><span class="tag settled">settled</span> grant ownership</strong><span>A grant lives with the grantor, never the grantee: domains at box scope (one file per normalized hostname), Resource grants in <code>resource.json</code>, sponsorship in the Credential. <code>app.json</code> stores no grants about itself.</span></div>
+    <div class="rule"><strong><span class="tag settled">settled</span> config formats</strong><span>Humans write TOML (<code>app.toml</code>, <code>box.toml</code>); the box writes strict JSON records. No JSON5 anywhere.</span></div>
+    <div class="rule"><strong><span class="tag settled">settled</span> release hook</strong><span>None in v0. <code>version run</code> is the one-shot primitive for migrations and seeds; a future hook reuses it. The platform never prescribes migrate-on-start — three processes would race the same migration.</span></div>
+    <div class="rule"><strong><span class="tag settled">settled</span> statics</strong><span>Not in v0. Processes serve their own files; no <code>guest_path</code>, no artifact lifecycle until two real Apps demand one.</span></div>
+    <div class="rule"><strong><span class="tag settled">settled</span> App binding</strong><span>Not in v0. Same-box Apps compose through public URLs — a documented workaround, not an on-box guarantee (a proxied domain leaves the box). The <code>service</code> Resource kind is the later model.</span></div>
+    <div class="rule"><strong><span class="tag settled">settled</span> gradual traffic</strong><span>Out of v0. A Deployment selects exactly one Version; rollback is the safety mechanism.</span></div>
+    <div class="rule"><strong><span class="tag prove">prove</span> idmap</strong><span>P2 — keep <code>--userns=auto</code> plus idmapped shared Resources only if the real kernel/filesystem test passes.</span></div>
+    <div class="rule"><strong><span class="tag prove">prove</span> boot</strong><span>P4 — choose the exact interaction with <code>podman-restart.service</code> from the power-cut matrix, not from man-page optimism.</span></div>
+    <div class="rule"><strong><span class="tag prove">prove</span> wildcard TLS</strong><span>P3 — DNS-01 wildcard through a provider module in a custom Caddy build; fallback is an operator-supplied wildcard; with neither, Version URLs stay unavailable while production domains work.</span></div>
+    <div class="rule"><strong><span class="tag prove">prove</span> gateway</strong><span>P6 — root forced-command confinement under the exact effective sshd configuration; fallback is the unprivileged-user sudoers pattern.</span></div>
+    <div class="rule"><strong><span class="tag prove">prove</span> transfer</strong><span>P7 — working tree as git objects with <code>.dockerignore</code> build parity; fallback is the filtered tar over the same gateway.</span></div>
+  </div>
+</section>
+
+<section id="handoff">
+  <div class="section-head"><div class="section-number">24</div><div>
+    <h2>Handoff for the next agent</h2>
+    <p class="section-intro">The shortest safe orientation for a human or model entering with no conversation history. This is a clean-slate architecture: understand the boundaries, prove the kernel/runtime assumptions, then build one vertical path.</p>
+  </div></div>
+
+  <div class="callout warn"><span class="eyebrow">What this document is</span><p>Ship is designed first for one powerful Linux box and for 1–3 humans working with many delegated agents. The public model is <strong>App, Version, Deployment, Resource</strong>. The implementation is procedural and daemonless at the product layer. This document is a discussion draft until its settled decisions are promoted into a canonical specification.</p></div>
+
+  <div class="grid-2" style="margin-top:16px">
+    <div class="card" style="border-color:rgba(86,211,139,.3)"><span class="label" style="color:var(--green)">Treat as settled</span><ul>
+      <li>A Version is immutable, box-replayable and separate from production selection.</li>
+      <li>A Deployment is immutable history selecting one Version; <code>current</code> is the only mutable App ref.</li>
+      <li>Resources have independent lifecycles and are bound by name.</li>
+      <li>One image fans out to one container per process.</li>
+      <li>Routed processes preview by default; non-routed processes do not.</li>
+      <li>A Version URL reaches the same App bindings; it is not a separate environment. Protection defaults on, public exposure is explicit, and isolated staging is another App with separate Resources.</li>
+      <li>Readiness belongs to each process; worker cutover prefers a gap over overlap.</li>
+      <li>Direct Podman calls, Caddy API activation, transient systemd jobs and kernel file locks.</li>
+      <li>Strict JSON records plus observed Podman/Caddy state; no control database in v0.</li>
+      <li>Agents are first-class actors sponsored by Members.</li>
+      <li>Humans author TOML (<code>app.toml</code>, <code>box.toml</code>); the box authors strict JSON records.</li>
+      <li><code>version run</code> is the one-shot primitive; no release hook, statics or App bindings in v0.</li>
+    </ul></div>
+    <div class="card" style="border-color:rgba(255,123,114,.3)"><span class="label" style="color:var(--red)">Do not invent</span><ul>
+      <li>A resident controller because a future dashboard might exist.</li>
+      <li>A generic desired-state graph containing candidate, parent, watch and rollback state.</li>
+      <li>Compose, a per-Version Quadlet forest or proxy discovery from labels.</li>
+      <li>A second App topology in Caddy, shell scripts or local development configuration.</li>
+      <li>Mutable Version records, durable containers or persisted IP/host-port facts.</li>
+      <li>A Deployment transaction that snapshots or rewinds Resource bytes.</li>
+      <li>A second permission system for agents or a dashboard.</li>
+      <li>Static or release syntax (settled out of v0, §23), proxy options without a real need (§13), or multi-box syntax (additive later, §1).</li>
+    </ul></div>
+  </div>
+
+  <h3 style="margin-top:20px">Reading order</h3>
+  <div class="card flat">
+    <div class="rule"><strong>1 · model</strong><span>The thesis, four nouns, replayable Versions and Resource bindings. Most expensive mistakes put a lifecycle in the wrong noun.</span></div>
+    <div class="rule"><strong>2 · authority</strong><span>The source-of-truth table, procedural engine and daemonless gateway. Never store a fact already authoritatively owned by Podman, Caddy, journald, systemd or the kernel.</span></div>
+    <div class="rule"><strong>3 · transitions</strong><span>The deploy, worker and recovery sections. Identify the pointer commit before designing any failure handling.</span></div>
+    <div class="rule"><strong>4 · gates</strong><span>The proof table, invariants and the decisions-and-gates ledger. A prove-marked mechanism is not settled merely because its man page looks convincing.</span></div>
+  </div>
+
+  <h3 style="margin-top:20px">Where work starts</h3>
+  <div class="stack-gap-sm">
+    <div class="step"><div class="step-n">1</div><div><h3>Run the seven disposable spikes</h3><p>Fan-out/restart, idmapped Resource mounts, atomic Caddy activation plus wildcard TLS, boot/power-cut behavior, transient job survival, SSH gateway confinement and exact working-tree transfer. Preserve commands, output and target-box versions as evidence.</p></div></div>
+    <div class="step"><div class="step-n">2</div><div><h3>Close or change the mechanism</h3><p>For each spike, either record that the proposed primitive satisfies its exit condition or replace only that mechanism. Do not redesign the nouns to accommodate an untested convenience.</p></div></div>
+    <div class="step"><div class="step-n">3</div><div><h3>Write the canonical decisions</h3><p>Promote the settled vocabulary, authority table, invariants and exact manifest/command contracts into the specification. Keep references and rejected approaches attached to their causes.</p></div></div>
+    <div class="step"><div class="step-n">4</div><div><h3>Build one vertical slice</h3><p>One App, one process, one Version, one Deployment and one Route—from forced SSH request through Podman readiness to Caddy selection and structured inspection. Add no second process or Resource until that path survives its crash points.</p></div></div>
+  </div>
+
+  <div class="callout kill" style="margin-top:16px"><span class="eyebrow">Stop and report the model, do not patch around it</span><p>Stop if one fact gains two authorities, the same bad state appears twice, a third recovery branch is needed over the same fields, or failure handling becomes larger than the transition it protects. Report the permitted bad state, the invariant it violates and the smallest model change that makes the state impossible.</p></div>
+</section>
+
+<section id="sources">
+  <div class="section-head"><div class="section-number">25</div><div>
+    <h2>References worth preserving</h2>
+    <p class="section-intro">These links are evidence for specific choices, not a list of products to clone.</p>
+  </div></div>
+  <div class="stack-gap-sm">
+    <div class="card flat"><span class="label">Versions and deployment nouns</span><h3><a href="https://developers.cloudflare.com/workers/versions-and-deployments/">Cloudflare Workers — Versions &amp; Deployments</a></h3><p>A Version captures code/config/bindings; a Deployment determines what serves. Storage state is explicitly outside Version history. Upload and deploy can be decoupled.</p></div>
+    <div class="card flat"><span class="label">Version URL, not environment</span><h3><a href="https://developers.cloudflare.com/workers/versions-and-deployments/preview-urls/">Cloudflare — Preview URLs</a> · <a href="https://vercel.com/docs/deployments/environments">Vercel — Environments</a></h3><p>Cloudflare exposes an individual Version and can protect that ingress; Vercel explicitly targets Preview or Production environments with separately scoped configuration. This system follows the first Version model. Separate data remains an explicit App and Resource decision.</p></div>
+    <div class="card flat"><span class="label">One image, multiple processes</span><h3><a href="https://fly.io/docs/app-guides/multiple-processes/">Fly.io — Multiple processes inside an App</a></h3><p>Process groups run one image with different commands. Also useful: the argument for separate Apps when lifecycles or internal service boundaries really differ.</p></div>
+    <div class="card flat"><span class="label">OCI without Docker daemon dependence</span><h3><a href="https://fly.io/blog/docker-without-docker/">Fly.io — Docker without Docker</a></h3><p>A Dockerfile is a portable image recipe; the deployment architecture does not need to copy Docker’s daemon or Compose model.</p></div>
+    <div class="card flat"><span class="label">Procedural deploy</span><h3><a href="https://kamal-deploy.org/docs/commands/deploy/">Kamal — deploy procedure</a> · <a href="https://kamal-deploy.org/docs/commands/lock/">deployment lock</a></h3><p>Concrete ordered commands and mutual exclusion. Kamal is procedural, not a general desired-state reconciler.</p></div>
+    <div class="card flat"><span class="label">Application-facing proxy shape</span><h3><a href="https://kamal-deploy.org/docs/configuration/proxy/">Kamal — proxy configuration</a></h3><p>Useful evidence for multiple hosts, path prefixes, timeouts and buffering. This model keeps hosts and paths on named Routes because one App can target several processes; it does not copy the entire proxy surface.</p></div>
+    <div class="card flat"><span class="label">Why not Traefik discovery</span><h3><a href="https://kamal-deploy.org/docs/upgrading/proxy-changes/">Kamal 2 — Proxy changes</a></h3><p>Kamal explicitly describes its imperative/declarative mismatch with Traefik, immutable labels, polling and indirect errors.</p></div>
+    <div class="card flat"><span class="label">Atomic routing activation</span><h3><a href="https://caddyserver.com/docs/api">Caddy administration API</a></h3><p><code>POST /load</code> blocks, reloads without downtime, and restores the old configuration when the new one fails. The docs also recommend a permissioned Unix socket for untrusted workloads.</p></div>
+    <div class="card flat"><span class="label">Runtime discovery</span><h3><a href="https://docs.podman.io/en/latest/markdown/podman-ps.1.html">Podman <code>ps</code> and label filters</a> · <a href="https://docs.podman.io/en/latest/markdown/podman-run.1.html">Podman <code>run</code></a></h3><p>Labels identify managed executions; inspect/status/port mappings remain runtime facts. Direct container creation is enough—no generated manager layer is implied.</p></div>
+    <div class="card flat"><span class="label">Transient jobs and kernel locks</span><h3><a href="https://www.freedesktop.org/software/systemd/man/latest/systemd-run.html">systemd-run</a> · <a href="https://man7.org/linux/man-pages/man2/flock.2.html"><code>flock(2)</code></a></h3><p>Transient units let a long operation outlive SSH; advisory file locks give one-box mutual exclusion that the kernel releases when the owning process dies.</p></div>
+    <div class="card flat"><span class="label">Tiny atomic selection</span><h3><a href="https://git-scm.com/docs/git-update-ref">Git <code>update-ref</code></a> · <a href="https://releases.nixos.org/nix/nix-2.20.9/manual/package-management/profiles.html">Nix profiles</a></h3><p>Both reinforce the same shape: immutable objects plus a small atomically changed reference and recoverable history.</p></div>
+    <div class="card flat"><span class="label">Specialized data safety</span><h3><a href="https://planetscale.com/docs/vitess/schema-changes/deploy-requests">PlanetScale — deploy requests</a></h3><p>Online schema validation, gated cutover and bounded schema reverts show what a specialized data platform can own. They also reinforce why a general application deploy cannot promise arbitrary schema compatibility or reversible side effects.</p></div>
+    <div class="card flat"><span class="label">Primary implementations</span><h3><a href="https://github.com/basecamp/kamal">Kamal source</a> · <a href="https://github.com/basecamp/kamal-proxy">kamal-proxy source</a> · <a href="https://github.com/containers/podman">Podman source</a> · <a href="https://github.com/caddyserver/caddy">Caddy source</a></h3><p>Use source when the documentation does not settle lifecycle, restart, label, port or proxy behavior.</p></div>
+  </div>
+</section>
+
+<footer>
+  <p><strong>Working architecture, not a migration plan.</strong> Ship is the product and CLI name. The next useful edit is to attack one decision or close one proof gate; historical implementation constraints do not belong in this document.</p>
+</footer>
+
+</main>
+</div>
+</body>
+</html>
