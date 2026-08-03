@@ -1,0 +1,10 @@
+server_id=133872969
+server_name=ship-proof
+image=ubuntu-24.04
+kernel=6.8.0-117-generic
+filesystem=ext4
+podman=4.9.3
+caddy=2.6.2
+systemd=255.4-1ubuntu8.15
+proof_power_cycles=8 independent asserted scenarios
+server_rebuilt_clean_before_final_run=yes

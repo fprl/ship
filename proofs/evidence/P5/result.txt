@@ -1,0 +1,3 @@
+PASS
+
+A transient systemd unit survived abrupt loss of the initiating SSH client. Reconnection recovered the full journal and durable result. Reusing the same unit name while it was active was refused, so reconnect did not duplicate execution. The success and exit-42 cases each recorded exactly one start; systemd preserved the failure exit status.

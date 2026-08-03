@@ -1,0 +1,14 @@
+PASS
+
+Both containers used image ID
+`c28ceb7fce17970d137449e065b9cd288de27bd21a58839da5aa038bfe5d3d52`
+but had different container IDs, PID 1 values, cgroup paths and log streams.
+
+The worker deliberately exited 42 from PID 1. Podman's `on-failure:3` policy
+restarted only that container three times; the web container stayed on its
+original PID with restart count 0 and returned `ship-p1-web-ok` before and
+after the worker failures. After exhausting its bounded policy the worker was
+exited, which is expected and does not affect the fan-out result.
+
+Decision: one Version image fans out to one independently supervised container
+per process. A process failure never requires restarting sibling processes.

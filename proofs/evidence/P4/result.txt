@@ -1,0 +1,33 @@
+PASS
+
+Eight independent states were prepared and then hard-powered off through the
+Hetzner API. Seven covered forward deploy and rollback boundaries:
+
+- Version record written, before candidate;
+- candidate web ready, before selection;
+- `current` committed, before worker cutover;
+- old worker stopped, before target worker;
+- target worker started while the route was stale;
+- target route activated while cleanup was pending;
+- rollback `current` committed while the child worker was still running.
+
+Every reboot converged to exactly the two selected containers, regenerated the
+Caddy route from the selected web container's newly observed random loopback
+port, and returned the selected Version body. Worker evidence was filtered by
+the new kernel boot ID: every line named the selected Version and no stale
+worker ran even briefly during boot.
+
+The eighth cut deliberately pointed `current` at a missing record. The fixed
+barrier failed; because `podman-restart.service` and the proof Caddy service
+`Require=` it, both remained inactive and no worker ran. This is the named
+degraded state rather than guessed intent.
+
+Decision: keep one fixed boot barrier. Install one static systemd drop-in that
+makes Podman's restart service require and follow it; make Caddy require it as
+well. The barrier reads only durable `current`, removes stale executions,
+starts or recreates the selected executions, observes current ports and writes
+the route projection. No per-Version Quadlet is needed.
+
+The preliminary invalid harness also established that newly installed unit and
+image state must be made durable before it is trusted, and that retained
+containers cannot be durable authority; see `preflight-finding.txt`.

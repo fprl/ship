@@ -1,0 +1,63 @@
+P7 fixture root: /tmp/ship-p7.9SvSrC
+INITIAL_TRACKED
+100644 33059be6427ce404296de8f95fe4f1f926df1b47 0	.dockerignore
+100644 0a2586edc031c35cd1b4ff4496c0970194288142 0	Dockerfile
+100644 807820370a28ed8739c96ccd06a6c6036e3286a8 0	app/deleted.txt
+100644 e868a6001fda5ce12412a488563c41fa8fb30510 0	app/keep.txt
+100644 71da4da06a9dcb4e0bfbc68d8b5d284a53b45afc 0	app/name with space.txt
+100644 0b164a9149f426924806f19ca825a90dd845c778 0	app/private.secret
+100755 a3235212e4a07f73d415e2eecbdb570e2b0bfdd5 0	bin/keep-exec.sh
+100755 5ebdda60043e920b5c78c82358bc2a110555ce86 0	bin/run.sh
+100644 054b9bf2d3d5f4a476b34244d145648fb8c20e91 0	ignored-root.txt
+100644 305e488c1ce999b5cbe22885329d7d0722df4314 0	nested/.dockerignore
+100644 eef903a6a37391eddb7b9fa34c58d429a0d0fa6e 0	nested/deep/ignored.txt
+100644 44769e6d75961d86edbbba6232008232da86991f 0	nested/deep/keep.txt
+100644 4f8249841f12148b7bc5087ac086ae9fffcb80e8 0	nested/ignored.tmp
+100644 ccb5c87f2f1aaf6252be173cf5b73d716c0cc627 0	nested/keep.txt
+DERIVED_FILES
+app/current
+app/keep.txt
+app/name with space.txt
+app/untracked.txt
+bin/keep-exec.sh
+bin/run.sh
+nested/.dockerignore
+nested/deep/keep.txt
+nested/keep.txt
+root-visible.txt
+TRANSFER_FILES
+.dockerignore
+Dockerfile
+app/current
+app/keep.txt
+app/name with space.txt
+app/untracked.txt
+bin/keep-exec.sh
+bin/run.sh
+nested/.dockerignore
+nested/deep/keep.txt
+nested/keep.txt
+root-visible.txt
+sha256:293bb0c31884f28b54ee35f1d213db647d135d11209093f9b700cd6c2ffdadb8
+ORACLE_RAW ['app/current', 'app/keep.txt', 'app/name with space.txt', 'app/untracked.txt', 'bin/keep-exec.sh', 'bin/run.sh', 'nested/.dockerignore', 'nested/deep/keep.txt', 'nested/keep.txt', 'root-visible.txt']
+DERIVED_LIST_EQUALS_BUILDER_ORACLE
+ORACLE_FILES
+app/current symlink 493
+app/keep.txt file 420
+app/name with space.txt file 420
+app/untracked.txt file 420
+bin/keep-exec.sh file 493
+bin/run.sh file 420
+nested/.dockerignore file 420
+nested/deep/keep.txt file 420
+nested/keep.txt file 420
+root-visible.txt file 420
+LOCAL_RECONSTRUCTION_IDENTICAL_AND_BUILDABLE
+keep	649add7191a9e7ed8327451b8ad6f20bc89740da
+REMOTE_REBUILD_EQUALS_LOCAL_DOCKER_ORACLE
+keep	3812e434d975a3ba35f7a100a7e02c1b35cf6f3d
+TRANSFER_1_BYTES=1048
+TRANSFER_2_BYTES=414
+TREE1=02570ef153a878edd034607996e70c7112a3483f
+TREE2=57e57d287d2ec7017b80a575fdb7dbc03cba53f5
+PASS

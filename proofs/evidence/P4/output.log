@@ -1,0 +1,271 @@
+Created symlink /etc/systemd/system/multi-user.target.wants/ship-p4-barrier.service → /etc/systemd/system/ship-p4-barrier.service.
+Created symlink /etc/systemd/system/multi-user.target.wants/ship-p4-caddy.service → /etc/systemd/system/ship-p4-caddy.service.
+=== PREPARE record_only expected=v1 ===
+PRE current=v1 route=v1
+PRE container=ship-p4-web-v1 status=Up Less than a second
+PRE container=ship-p4-worker-v1 status=Up Less than a second
+=== HARD POWER CUT record_only ===
+Waiting for stop_server (server: 133872969) ...
+Waiting for stop_server (server: 133872969) ... done
+Server 133872969 stopped
+Waiting for start_server (server: 133872969) ...
+Waiting for start_server (server: 133872969) ... done
+Server 133872969 started
+PASS scenario=record_only boot_id=4501b0ca-8640-4630-b0ba-64754c1400e5 current=v1 body=web-v1
+ship-p4-web-v1
+ship-p4-worker-v1
+4501b0ca-8640-4630-b0ba-64754c1400e5 version=v1
+4501b0ca-8640-4630-b0ba-64754c1400e5 version=v1
+4501b0ca-8640-4630-b0ba-64754c1400e5 version=v1
+Result=success
+Before=podman-restart.service ship-p4-caddy.service shutdown.target multi-user.target caddy.service
+After=local-fs.target systemd-journald.socket basic.target sysinit.target system.slice network-online.target
+Result=success
+Requires=system.slice sysinit.target ship-p4-barrier.service
+After=sysinit.target network-online.target systemd-journald.socket ship-p4-barrier.service system.slice basic.target
+=== PREPARE candidate_ready expected=v1 ===
+PRE current=v1 route=v1
+PRE container=ship-p4-web-v1 status=Up 1 second
+PRE container=ship-p4-web-v2 status=Up Less than a second
+PRE container=ship-p4-worker-v1 status=Up 1 second
+=== HARD POWER CUT candidate_ready ===
+Waiting for stop_server (server: 133872969) ...
+Waiting for stop_server (server: 133872969) ... done
+Server 133872969 stopped
+Waiting for start_server (server: 133872969) ...
+Waiting for start_server (server: 133872969) ... done
+Server 133872969 started
+PASS scenario=candidate_ready boot_id=946b6fcd-2b17-4ce8-add5-40030d849bde current=v1 body=web-v1
+ship-p4-web-v1
+ship-p4-worker-v1
+946b6fcd-2b17-4ce8-add5-40030d849bde version=v1
+946b6fcd-2b17-4ce8-add5-40030d849bde version=v1
+946b6fcd-2b17-4ce8-add5-40030d849bde version=v1
+946b6fcd-2b17-4ce8-add5-40030d849bde version=v1
+946b6fcd-2b17-4ce8-add5-40030d849bde version=v1
+946b6fcd-2b17-4ce8-add5-40030d849bde version=v1
+Result=success
+Before=caddy.service podman-restart.service ship-p4-caddy.service multi-user.target shutdown.target
+After=sysinit.target local-fs.target basic.target system.slice systemd-journald.socket network-online.target
+Result=success
+Requires=sysinit.target ship-p4-barrier.service system.slice
+After=systemd-journald.socket ship-p4-barrier.service network-online.target sysinit.target system.slice basic.target
+=== PREPARE committed_before_cutover expected=v2 ===
+PRE current=v2 route=v1
+PRE container=ship-p4-web-v1 status=Up 1 second
+PRE container=ship-p4-web-v2 status=Up Less than a second
+PRE container=ship-p4-worker-v1 status=Up 1 second
+=== HARD POWER CUT committed_before_cutover ===
+Waiting for stop_server (server: 133872969) ...
+Waiting for stop_server (server: 133872969) ... done
+Server 133872969 stopped
+Waiting for start_server (server: 133872969) ...
+Waiting for start_server (server: 133872969) ... done
+Server 133872969 started
+PASS scenario=committed_before_cutover boot_id=1974a38a-9ebe-4d1e-a2fc-76757b3fd404 current=v2 body=web-v2
+ship-p4-web-v2
+ship-p4-worker-v2
+1974a38a-9ebe-4d1e-a2fc-76757b3fd404 version=v2
+1974a38a-9ebe-4d1e-a2fc-76757b3fd404 version=v2
+1974a38a-9ebe-4d1e-a2fc-76757b3fd404 version=v2
+1974a38a-9ebe-4d1e-a2fc-76757b3fd404 version=v2
+1974a38a-9ebe-4d1e-a2fc-76757b3fd404 version=v2
+1974a38a-9ebe-4d1e-a2fc-76757b3fd404 version=v2
+Result=success
+Before=ship-p4-caddy.service shutdown.target podman-restart.service caddy.service multi-user.target
+After=systemd-journald.socket basic.target network-online.target sysinit.target local-fs.target system.slice
+Result=success
+Requires=system.slice sysinit.target ship-p4-barrier.service
+After=network-online.target ship-p4-barrier.service basic.target system.slice sysinit.target systemd-journald.socket
+=== PREPARE committed_old_worker_stopped expected=v2 ===
+time="2026-08-03T16:13:35Z" level=warning msg="StopSignal SIGTERM failed to stop container ship-p4-worker-v1 in 10 seconds, resorting to SIGKILL"
+PRE current=v2 route=v1
+PRE container=ship-p4-web-v1 status=Up 11 seconds
+PRE container=ship-p4-web-v2 status=Up 10 seconds
+PRE container=ship-p4-worker-v1 status=Exited (137) Less than a second ago
+=== HARD POWER CUT committed_old_worker_stopped ===
+Waiting for stop_server (server: 133872969) ...
+Waiting for stop_server (server: 133872969) ... done
+Server 133872969 stopped
+Waiting for start_server (server: 133872969) ...
+Waiting for start_server (server: 133872969) ... done
+Server 133872969 started
+PASS scenario=committed_old_worker_stopped boot_id=27194c5b-d45f-401b-b4f4-fd3d9905cdfb current=v2 body=web-v2
+ship-p4-web-v2
+ship-p4-worker-v2
+27194c5b-d45f-401b-b4f4-fd3d9905cdfb version=v2
+27194c5b-d45f-401b-b4f4-fd3d9905cdfb version=v2
+27194c5b-d45f-401b-b4f4-fd3d9905cdfb version=v2
+27194c5b-d45f-401b-b4f4-fd3d9905cdfb version=v2
+27194c5b-d45f-401b-b4f4-fd3d9905cdfb version=v2
+27194c5b-d45f-401b-b4f4-fd3d9905cdfb version=v2
+27194c5b-d45f-401b-b4f4-fd3d9905cdfb version=v2
+Result=success
+Before=shutdown.target ship-p4-caddy.service caddy.service podman-restart.service multi-user.target
+After=sysinit.target system.slice basic.target systemd-journald.socket network-online.target local-fs.target
+Result=success
+Requires=ship-p4-barrier.service sysinit.target system.slice
+After=systemd-journald.socket system.slice basic.target network-online.target sysinit.target ship-p4-barrier.service
+=== PREPARE target_worker_started_route_stale expected=v2 ===
+time="2026-08-03T16:14:50Z" level=warning msg="StopSignal SIGTERM failed to stop container ship-p4-worker-v1 in 10 seconds, resorting to SIGKILL"
+PRE current=v2 route=v1
+PRE container=ship-p4-web-v1 status=Up 11 seconds
+PRE container=ship-p4-web-v2 status=Up 10 seconds
+PRE container=ship-p4-worker-v1 status=Exited (137) Less than a second ago
+PRE container=ship-p4-worker-v2 status=Up Less than a second
+=== HARD POWER CUT target_worker_started_route_stale ===
+Waiting for stop_server (server: 133872969) ...
+Waiting for stop_server (server: 133872969) ... done
+Server 133872969 stopped
+Waiting for start_server (server: 133872969) ...
+Waiting for start_server (server: 133872969) ... done
+Server 133872969 started
+PASS scenario=target_worker_started_route_stale boot_id=35686ed6-5030-4bd3-bfe5-57fff55daea8 current=v2 body=web-v2
+ship-p4-web-v2
+ship-p4-worker-v2
+35686ed6-5030-4bd3-bfe5-57fff55daea8 version=v2
+35686ed6-5030-4bd3-bfe5-57fff55daea8 version=v2
+35686ed6-5030-4bd3-bfe5-57fff55daea8 version=v2
+35686ed6-5030-4bd3-bfe5-57fff55daea8 version=v2
+35686ed6-5030-4bd3-bfe5-57fff55daea8 version=v2
+35686ed6-5030-4bd3-bfe5-57fff55daea8 version=v2
+Result=success
+Before=caddy.service multi-user.target ship-p4-caddy.service podman-restart.service shutdown.target
+After=local-fs.target systemd-journald.socket sysinit.target network-online.target system.slice basic.target
+Result=success
+Requires=sysinit.target ship-p4-barrier.service system.slice
+After=systemd-journald.socket network-online.target sysinit.target basic.target system.slice ship-p4-barrier.service
+=== PREPARE activated_cleanup_pending expected=v2 ===
+time="2026-08-03T16:16:04Z" level=warning msg="StopSignal SIGTERM failed to stop container ship-p4-worker-v1 in 10 seconds, resorting to SIGKILL"
+PRE current=v2 route=v2
+PRE container=ship-p4-web-v1 status=Up 11 seconds
+PRE container=ship-p4-web-v2 status=Up 10 seconds
+PRE container=ship-p4-worker-v1 status=Exited (137) Less than a second ago
+PRE container=ship-p4-worker-v2 status=Up Less than a second
+=== HARD POWER CUT activated_cleanup_pending ===
+Waiting for stop_server (server: 133872969) ...
+Waiting for stop_server (server: 133872969) ... done
+Server 133872969 stopped
+Waiting for start_server (server: 133872969) ...
+Waiting for start_server (server: 133872969) ... done
+Server 133872969 started
+PASS scenario=activated_cleanup_pending boot_id=ebe534e4-ea74-49a7-8d7c-3726721ae554 current=v2 body=web-v2
+ship-p4-web-v2
+ship-p4-worker-v2
+ebe534e4-ea74-49a7-8d7c-3726721ae554 version=v2
+ebe534e4-ea74-49a7-8d7c-3726721ae554 version=v2
+ebe534e4-ea74-49a7-8d7c-3726721ae554 version=v2
+ebe534e4-ea74-49a7-8d7c-3726721ae554 version=v2
+ebe534e4-ea74-49a7-8d7c-3726721ae554 version=v2
+ebe534e4-ea74-49a7-8d7c-3726721ae554 version=v2
+ebe534e4-ea74-49a7-8d7c-3726721ae554 version=v2
+Result=success
+Before=caddy.service ship-p4-caddy.service podman-restart.service shutdown.target multi-user.target
+After=system.slice network-online.target sysinit.target local-fs.target basic.target systemd-journald.socket
+Result=success
+Requires=system.slice sysinit.target ship-p4-barrier.service
+After=ship-p4-barrier.service basic.target sysinit.target systemd-journald.socket system.slice network-online.target
+=== PREPARE rollback_committed_before_cutover expected=v1 ===
+PRE current=v1 route=v2
+PRE container=ship-p4-web-v1 status=Up Less than a second
+PRE container=ship-p4-web-v2 status=Up 1 second
+PRE container=ship-p4-worker-v2 status=Up 1 second
+=== HARD POWER CUT rollback_committed_before_cutover ===
+Waiting for stop_server (server: 133872969) ...
+Waiting for stop_server (server: 133872969) ... done
+Server 133872969 stopped
+Waiting for start_server (server: 133872969) ...
+Waiting for start_server (server: 133872969) ... done
+Server 133872969 started
+PASS scenario=rollback_committed_before_cutover boot_id=47d02bca-4721-478a-8cd2-244c04bb4a5e current=v1 body=web-v1
+ship-p4-web-v1
+ship-p4-worker-v1
+47d02bca-4721-478a-8cd2-244c04bb4a5e version=v1
+47d02bca-4721-478a-8cd2-244c04bb4a5e version=v1
+47d02bca-4721-478a-8cd2-244c04bb4a5e version=v1
+Result=success
+Before=ship-p4-caddy.service multi-user.target podman-restart.service caddy.service shutdown.target
+After=system.slice network-online.target sysinit.target basic.target local-fs.target systemd-journald.socket
+Result=success
+Requires=sysinit.target ship-p4-barrier.service system.slice
+After=ship-p4-barrier.service system.slice systemd-journald.socket sysinit.target network-online.target basic.target
+=== PREPARE missing_record_degraded ===
+PRE current=missing route=v1
+PRE container=ship-p4-web-v1 status=Up 1 second
+PRE container=ship-p4-worker-v1 status=Up 1 second
+=== HARD POWER CUT missing_record_degraded ===
+Waiting for stop_server (server: 133872969) ...
+Waiting for stop_server (server: 133872969) ... done
+Server 133872969 stopped
+Waiting for start_server (server: 133872969) ...
+Waiting for start_server (server: 133872969) ... done
+Server 133872969 started
+PASS scenario=missing_record_degraded named_state=barrier-failed current=missing no_worker_started
+Result=exit-code
+ActiveState=failed
+SubState=failed
+Result=success
+ActiveState=inactive
+SubState=dead
+Result=success
+ActiveState=inactive
+SubState=dead
+=== ENVIRONMENT AND ORDERING ===
+Linux ship-proof 6.8.0-117-generic #117-Ubuntu SMP PREEMPT_DYNAMIC Tue May  5 19:26:24 UTC 2026 x86_64 x86_64 x86_64 GNU/Linux
+PRETTY_NAME="Ubuntu 24.04.4 LTS"
+NAME="Ubuntu"
+VERSION_ID="24.04"
+VERSION="24.04.4 LTS (Noble Numbat)"
+VERSION_CODENAME=noble
+ID=ubuntu
+ID_LIKE=debian
+HOME_URL="https://www.ubuntu.com/"
+/dev/sda1 ext4   rw,relatime
+podman version 4.9.3
+2.6.2
+systemd 255 (255.4-1ubuntu8.15)
+# /usr/lib/systemd/system/podman-restart.service
+[Unit]
+Description=Podman Start All Containers With Restart Policy Set To Always
+Documentation=man:podman-start(1)
+StartLimitIntervalSec=0
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=true
+Environment=LOGGING="--log-level=info"
+ExecStart=/usr/bin/podman $LOGGING start --all --filter restart-policy=always
+ExecStop=/bin/sh -c '/usr/bin/podman $LOGGING stop $(/usr/bin/podman container ls --filter restart-policy=always -q)'
+
+[Install]
+WantedBy=default.target
+
+# /etc/systemd/system/podman-restart.service.d/ship-p4.conf
+[Unit]
+Requires=ship-p4-barrier.service
+After=ship-p4-barrier.service
+# /etc/systemd/system/ship-p4-barrier.service
+[Unit]
+Description=Ship P4 fixed boot barrier
+After=local-fs.target network-online.target
+Before=podman-restart.service caddy.service ship-p4-caddy.service
+Wants=network-online.target
+[Service]
+Type=oneshot
+ExecStart=/root/ship-proofs/P4/run.sh reconcile
+RemainAfterExit=yes
+[Install]
+WantedBy=multi-user.target
+# /etc/systemd/system/ship-p4-caddy.service
+[Unit]
+Description=Ship P4 proof edge
+Requires=ship-p4-barrier.service
+After=ship-p4-barrier.service
+[Service]
+ExecStart=/usr/bin/caddy run --config /root/ship-proofs/P4/Caddyfile --adapter caddyfile
+Restart=on-failure
+[Install]
+WantedBy=multi-user.target
+P4 assertions passed

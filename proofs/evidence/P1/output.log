@@ -1,0 +1,9 @@
+CONTAINER ID                                                      IMAGE                             COMMAND                                      CREATED        STATUS        PORTS                      NAMES
+e4a090a0af6f881edff56d0b77356bf6f426a0f6fc19aa74103a6505bd22da5f  localhost/ship-p1-fixture:latest  python -m http.server 8080 --directory /srv  4 seconds ago  Up 4 seconds  127.0.0.1:41989->8080/tcp  ship-p1-web
+85a48e08c9fb1c75b279eff3a9f99aaa1689874d6404998c5cf39bde460e6990  localhost/ship-p1-fixture:latest  /worker.sh                                   3 seconds ago  Up 1 second                              ship-p1-worker
+web image=c28ceb7fce17970d137449e065b9cd288de27bd21a58839da5aa038bfe5d3d52 pid1=6377 restart=0 cgroup=/machine.slice/libpod-e4a090a0af6f881edff56d0b77356bf6f426a0f6fc19aa74103a6505bd22da5f.scope
+worker image=c28ceb7fce17970d137449e065b9cd288de27bd21a58839da5aa038bfe5d3d52 pid1=6680 restart=1 cgroup=/machine.slice/libpod-85a48e08c9fb1c75b279eff3a9f99aaa1689874d6404998c5cf39bde460e6990.scope
+ship-p1-web-ok
+web image=c28ceb7fce17970d137449e065b9cd288de27bd21a58839da5aa038bfe5d3d52 pid1=6377 restart=0 status=running
+worker image=c28ceb7fce17970d137449e065b9cd288de27bd21a58839da5aa038bfe5d3d52 pid1=0 restart=3 status=exited exit=42
+ship-p1-web-ok

@@ -1,0 +1,37 @@
+=== success: launch, then kill the initiating SSH client ===
+Running as unit: ship-proof-p5-success.service; invocation ID: db8b25a4476841a297cd20c140df2bc3
+launcher-still-attached
+local SSH client terminated pid=69468
+=== reconnect while running; duplicate launch must be refused ===
+duplicate_rc=1
+Failed to start transient service unit: Unit ship-proof-p5-success.service was already loaded or has a fragment file.
+=== success result after reconnect ===
+Result=success
+ExecMainStatus=0
+LoadState=not-found
+ActiveState=inactive
+SubState=dead
+2026-08-03T15:36:02+00:00 ship-proof systemd[1]: Started ship-proof-p5-success.service - /root/ship-proofs/P5/job.sh success.
+2026-08-03T15:36:02+00:00 ship-proof job.sh[4492]: running mode=success pid=4492
+2026-08-03T15:36:14+00:00 ship-proof job.sh[4492]: payload-complete mode=success
+2026-08-03T15:36:14+00:00 ship-proof job.sh[4492]: finish mode=success pid=4492 rc=0 at=2026-08-03T15:36:14Z
+2026-08-03T15:36:14+00:00 ship-proof systemd[1]: ship-proof-p5-success.service: Deactivated successfully.
+durable_result=success:0
+start_count=1
+=== failure: launch, disconnect and recover terminal status ===
+Running as unit: ship-proof-p5-failure.service; invocation ID: 0bdb67534af34438b236b37e83c6f8bf
+launcher-still-attached
+local SSH client terminated pid=69564
+Result=exit-code
+ExecMainStatus=42
+LoadState=loaded
+ActiveState=failed
+SubState=failed
+2026-08-03T15:36:18+00:00 ship-proof systemd[1]: Started ship-proof-p5-failure.service - /root/ship-proofs/P5/job.sh failure.
+2026-08-03T15:36:18+00:00 ship-proof job.sh[5286]: running mode=failure pid=5286
+2026-08-03T15:36:30+00:00 ship-proof job.sh[5286]: finish mode=failure pid=5286 rc=42 at=2026-08-03T15:36:30Z
+2026-08-03T15:36:30+00:00 ship-proof systemd[1]: ship-proof-p5-failure.service: Main process exited, code=exited, status=42/n/a
+2026-08-03T15:36:30+00:00 ship-proof systemd[1]: ship-proof-p5-failure.service: Failed with result 'exit-code'.
+durable_result=failure:42
+start_count=1
+P5 assertions passed

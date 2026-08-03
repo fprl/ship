@@ -1,0 +1,8 @@
+kernel=Linux 6.8.0-117-generic
+fs=ext4
+podman=podman version 4.9.3
+subuid_before=containers:100000:65536
+subgid_before=containers:100000:65536
+subuid_after=containers:100000:65536
+subgid_after=containers:100000:65536
+initial_clean_box_probe=observed before provisioning: podman reported "Cannot find mappings for user containers: no subuid ranges found" and "not enough unused IDs in user namespace"; provisioning then added the containers range idempotently.

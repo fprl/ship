@@ -1,0 +1,8 @@
+$ docker --version
+Docker version 20.10.12, build e91ed57
+$ git --version
+git version 2.54.0
+$ ssh -V
+OpenSSH_10.2p1, LibreSSL 3.3.6
+$ uname -a
+Darwin Francos-MacBook-Air.local 25.5.0 Darwin Kernel Version 25.5.0: Mon Apr 27 20:38:00 PDT 2026; root:xnu-12377.121.6~2/RELEASE_ARM64_T8103 arm64

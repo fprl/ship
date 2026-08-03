@@ -1,0 +1,14 @@
+PASS
+
+A disposable Python evaluator derived the explicit root `.dockerignore`-filtered
+application list before the build and matched Docker's COPY oracle exactly. The
+transfer union also included mandatory build-control files (`Dockerfile` and
+`.dockerignore`), making the reconstructed source independently buildable. A nested
+`.dockerignore` remained an ordinary context file, matching Docker behavior.
+
+The temporary Git index preserved tracked dirty content, deletion, executable mode
+changes, a retained executable, symlink targets, spaces in names, untracked files and
+nested ignore patterns. Ignored files did not ship. Remote `read-tree` plus
+`checkout-index` preserved Git modes; its Podman build matched the local Docker oracle.
+The second pack transferred only newly reachable changed objects: 1048 bytes first,
+414 bytes second. Remote disposable state was removed after the assertions.

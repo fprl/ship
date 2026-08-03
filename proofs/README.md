@@ -35,13 +35,13 @@ Use exactly one outcome:
 
 | Proof | Status | Evidence | Resulting decision |
 |---|---|---|---|
-| P1 · fan-out | NOT RUN | — | — |
-| P2 · idmap | NOT RUN | — | — |
-| P3 · edge | NOT RUN | — | — |
-| P4 · boot | NOT RUN | — | — |
-| P5 · job | NOT RUN | — | — |
-| P6 · gateway | NOT RUN | — | — |
-| P7 · transfer | NOT RUN | — | — |
+| P1 · fan-out | PASS | [evidence/P1](evidence/P1/) | One immutable digest can run independent web and worker containers; only the worker's failure restart counter changes. |
+| P2 · idmap | PASS | [evidence/P2](evidence/P2/) | `--userns=auto` plus receiver-specific `idmap` bind mounts shared one Resource across four containers, while unrelated App data stayed unreachable; retain idmap and require subuid/subgid ranges. |
+| P3 · edge | INCOMPLETE (routing PASS; DNS token missing) | [P3 evidence](evidence/P3/) | Replace Caddy's complete HTTP projection with one ACID `POST /config/apps/http` under the edge lock; random loopback targets switch without route loss. `*.push.romanolosada.com` already reaches the proof box, but Caddy still needs a scoped Cloudflare DNS token to prove wildcard issuance and renewal. |
+| P4 · boot | PASS | [evidence/P4](evidence/P4/) | One fixed barrier reads durable `current`, removes stale executions, starts/recreates only the selected Version, regenerates routes, and is a required predecessor of Podman restart and Caddy; missing authority fails closed. |
+| P5 · job | PASS | [`evidence/P5/`](evidence/P5/) | Launch by stable operation/unit ID; persist one terminal result before exit; reconnect reads that result and the surviving journal. |
+| P6 · gateway | PASS | [evidence/P6](evidence/P6/) | A root-owned `restrict,command=` product key reaches only the gateway: PTY, rc, subsystems and forwarding fail closed; atomic key rotation leaves the human break-glass key untouched. |
+| P7 · transfer | PASS | [evidence/P7](evidence/P7/) | Derive the root `.dockerignore`-filtered list before build, add the mandatory Dockerfile/control files, transfer through a temporary Git index, and reconstruct with `checkout-index`; the remote build equals the local builder oracle and repeat packs are incremental. |
 
 ## P1 · One image, independent processes
 
@@ -118,4 +118,3 @@ Create a fixture repository containing tracked modifications, deletions, executa
 ## When the suite closes
 
 All seven rows must be `PASS` or `FALLBACK`. Fold the resulting mechanisms into `docs/SPEC.md`, keep this evidence frozen, and replace `TASKS.md` with the one-App / one-process / one-route vertical slice. Do not carry proof fixtures into production packages merely because they already exist.
-

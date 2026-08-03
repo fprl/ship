@@ -1,0 +1,53 @@
+=== effective sshd boundary ===
+permitrootlogin without-password
+x11forwarding yes
+permittty yes
+allowtcpforwarding yes
+disableforwarding no
+authorizedkeysfile .ssh/authorized_keys .ssh/authorized_keys2 /etc/ship/authorized_keys
+permitopen any
+700 root:root /etc/ship
+600 root:root /etc/ship/authorized_keys
+700 root:root /usr/local/libexec/ship-proof-p6-gateway
+=== ordinary human key remains break-glass ===
+human-ok
+=== arbitrary command is data for the gateway, never executed ===
+GATEWAY actor=c_ship_proof
+ORIGINAL_COMMAND=id; uname -a
+TTY_STDIN=no
+TTY_STDOUT=no
+AGENT_SOCKET=absent
+=== PTY request is refused and gateway remains non-interactive ===
+PTY allocation request failed on channel 0
+=== subsystem request is forced through the same gateway ===
+GATEWAY actor=c_ship_proof
+ORIGINAL_COMMAND=/usr/lib/openssh/sftp-server
+TTY_STDIN=no
+TTY_STDOUT=no
+AGENT_SOCKET=absent
+=== user rc is disabled by restrict ===
+user-rc-refused
+=== local forwarding cannot open a server-side channel ===
+GATEWAY actor=c_ship_proof
+ORIGINAL_COMMAND=hold-forward
+TTY_STDIN=no
+TTY_STDOUT=no
+AGENT_SOCKET=absent
+channel 3: open failed: administratively prohibited: open failed
+channel 3: open failed: administratively prohibited: open failed
+channel 3: open failed: administratively prohibited: open failed
+channel 3: open failed: administratively prohibited: open failed
+local_forward_nc_rc=0 banner=
+=== remote forwarding request fails closed ===
+remote_forward_rc=255
+Error: remote port forwarding failed for listen port 49334
+=== atomic credential rotation ===
+old_key_after_rotation_rc=255
+root@128.140.3.159: Permission denied (publickey).
+GATEWAY actor=c_ship_proof
+ORIGINAL_COMMAND=after-rotation
+TTY_STDIN=no
+TTY_STDOUT=no
+AGENT_SOCKET=absent
+human-still-ok
+P6 assertions passed

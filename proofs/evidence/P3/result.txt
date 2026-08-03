@@ -1,0 +1,22 @@
+INCOMPLETE
+
+Loopback routing portion: PASS on Caddy 2.11.3. Two Podman fixtures used random host
+ports discovered with `podman port`. One permissioned Unix admin socket refused an
+unprivileged caller. Replacing the complete HTTP projection with one
+`POST /config/apps/http` returned 200; malformed JSON returned 500 and left both old
+routes serving. Forty edge-lock-serialized changes completed 20/20 per App with zero
+bad responses and no lost route.
+
+Use the aggregate HTTP subtree request, not full `POST /load`. Caddy documents ACID
+guarantees for one `/config/` request. In the proof, `/load` on a config containing the
+same Unix admin address restarted that listener on every changed config and one of 40
+serialized callers received an empty response despite Caddy logging load completion.
+Changing only `apps/http` preserves the static root-owned admin boundary and had no
+ambiguous responses. Source: https://caddyserver.com/docs/api#concurrent-config-changes
+
+Wildcard TLS portion: NOT RUN. Cloudflare confirms the active full zone and existing,
+unproxied `push.romanolosada.com` plus `*.push.romanolosada.com` A records both target
+the disposable proof box. Neither the local environment nor the box contains a
+Cloudflare credential. Final prerequisite: put a temporary token limited to DNS:Edit
+for `romanolosada.com` on the box, use a current Caddy build with the Cloudflare DNS
+provider, then prove issuance and forced renewal. Never store the token in evidence.

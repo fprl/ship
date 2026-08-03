@@ -1,0 +1,2 @@
+PASS
+receiver-specific idmapped bind mounts translate each container's independent auto user namespace to the shared Resource, so ownership stays writable across web, worker, and both Apps after recreation; a mount namespace alone would isolate paths but leave host ownership mismatched.

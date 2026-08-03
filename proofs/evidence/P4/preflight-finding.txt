@@ -1,0 +1,15 @@
+PRELIMINARY REAL-BOX FINDING — not a P4 result
+
+During an invalid early harness, the server was hard-powered off immediately
+after proof unit/image/container setup without first making the long-lived
+setup durable. On the next boot:
+
+- the newly written proof unit and Podman drop-in files were absent;
+- `podman-restart.service` ran without the intended barrier;
+- Podman reported missing overlay writable-layer paths and could not start the
+  just-created containers (`no such file or directory`, exit 125).
+
+The invalid harness was not used to judge P4, but the observation is useful:
+box setup and the retained image must be durable before deploy testing, and a
+container is never a durable Version. Boot reconcile must be able to remove a
+broken execution and recreate it from the retained Version/image.

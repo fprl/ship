@@ -1,0 +1,66 @@
+CONTAINER ID                                                      IMAGE                          COMMAND         CREATED                 STATUS                 PORTS       NAMES
+44aa60d8a473b86e5e9289ffc32537d603160ddeeabca3a1bbe6d4ee66c256fc  docker.io/library/alpine:3.20  sleep infinity  1 second ago            Up 1 second                        ship-p2-web
+82986c3a843dffdfe57aaeefcbe99cb9c4fdcfd99c87179b8754b487344f4f46  docker.io/library/alpine:3.20  sleep infinity  1 second ago            Up 1 second                        ship-p2-worker
+bac521426d9f85328b359f09306d42210879db226260646c1ee5ef942dbc5364  docker.io/library/alpine:3.20  sleep infinity  Less than a second ago  Up Less than a second              ship-p2-appA
+5fb883898bd1ab2d42c6a8eeab8ae1cb9554a8b9af67c9b6154aae33b382e076  docker.io/library/alpine:3.20  sleep infinity  Less than a second ago  Up Less than a second              ship-p2-appB
+ID uid=0(root) gid=0(root)
+HOST_VIEW
+total 0
+ID uid=0(root) gid=0(root)
+HOST_VIEW
+total 0
+ID uid=0(root) gid=0(root)
+HOST_VIEW
+total 0
+total 0
+ID uid=0(root) gid=0(root)
+HOST_VIEW
+total 0
+total 0
+=== maps ===
+         0     100000       1024
+         0     100000       1024
+web userns=private mounts=[{"Type":"bind","Source":"/root/ship-proofs/P2/resource","Destination":"/resource","Driver":"","Mode":"","Options":["rbind"],"RW":true,"Propagation":"rprivate"}]
+=== maps ===
+         0     101024       1024
+         0     101024       1024
+worker userns=private mounts=[{"Type":"bind","Source":"/root/ship-proofs/P2/resource","Destination":"/resource","Driver":"","Mode":"","Options":["rbind"],"RW":true,"Propagation":"rprivate"}]
+=== maps ===
+         0     102048       1024
+         0     102048       1024
+appA userns=private mounts=[{"Type":"bind","Source":"/root/ship-proofs/P2/resource","Destination":"/resource","Driver":"","Mode":"","Options":["rbind"],"RW":true,"Propagation":"rprivate"},{"Type":"bind","Source":"/root/ship-proofs/P2/appA","Destination":"/private","Driver":"","Mode":"","Options":["rbind"],"RW":true,"Propagation":"rprivate"}]
+=== maps ===
+         0     103072       1024
+         0     103072       1024
+appB userns=private mounts=[{"Type":"bind","Source":"/root/ship-proofs/P2/resource","Destination":"/resource","Driver":"","Mode":"","Options":["rbind"],"RW":true,"Propagation":"rprivate"},{"Type":"bind","Source":"/root/ship-proofs/P2/appB","Destination":"/private","Driver":"","Mode":"","Options":["rbind"],"RW":true,"Propagation":"rprivate"}]
+web
+worker
+appA
+appB
+host-after= root:root 755
+appA root:root 755
+appB root:root 755
+environment.txt root:root 644
+output.log root:root 644
+resource root:root 755
+resource/shared.txt root:root 644
+append-web
+append-worker
+append-appA
+append-appB
+append-web
+append-worker
+append-appA
+append-appB
+append-web
+append-worker
+append-appA
+append-appB
+append-web
+append-worker
+append-appA
+append-appB
+web uid= pid=16628 userns=private
+worker uid= pid=16705 userns=private
+appA uid= pid=16842 userns=private
+appB uid= pid=16947 userns=private

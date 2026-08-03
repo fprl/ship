@@ -1,0 +1,10 @@
+hostname: ship-proof
+os: Ubuntu 24.04.4 LTS
+kernel: Linux 6.8.0-117-generic #117-Ubuntu SMP PREEMPT_DYNAMIC Tue May 5 19:26:24 UTC 2026 x86_64
+filesystem: /dev/sda1 ext4
+systemd: systemd 255 (255.4-1ubuntu8.15)
+podman: podman version 4.9.3
+stock caddy: 2.6.2
+proof caddy: v2.11.3 h1:/vFbdjcs2DtzcWTIxHybf5R5TspYFFThlZffChyBFHg=
+public DNS: push.romanolosada.com and *.push.romanolosada.com resolve directly to 128.140.3.159
+Cloudflare DNS credential on local/box environment: none

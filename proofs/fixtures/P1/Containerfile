@@ -1,0 +1,5 @@
+FROM docker.io/library/python:3.12-alpine
+RUN printf 'ship-p1-web-ok\n' > /srv/index.html
+COPY worker.sh /worker.sh
+RUN chmod +x /worker.sh
+CMD ["python", "-m", "http.server", "8080", "--directory", "/srv"]

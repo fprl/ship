@@ -1,0 +1,26 @@
+P3_START 2026-08-03T16:38:43+00:00
+Trying to pull docker.io/library/python:3.12-alpine...
+Getting image source signatures
+Copying blob sha256:71475e2f9a6fa6049ced939c4248cb7711711bfae08e83bf715e83ab54292050
+Copying blob sha256:55afa1ecc21d2bb5e5045f32dafee56272ffd89860bac26f6c32123439af26a4
+Copying blob sha256:37daa602ac89f280ab5b9f9dd12d9ab9df7a0197dd5044850dc1565f354fe3ff
+Copying blob sha256:55167a880c7766ee614c8a364a5750fed1153520915dc3cb4b4a0da92791da84
+Copying config sha256:2893cf9f584f34cfa2d0b8dd6ba9e63dfacd1e1105a304bb4f72317b00f89029
+Writing manifest to image destination
+2893cf9f584f34cfa2d0b8dd6ba9e63dfacd1e1105a304bb4f72317b00f89029
+PORT_A=46691 PORT_B=41691
+P3-A
+P3-B
+SOCKET=/run/ship-p3-admin.sock mode=660 owner=root group=root
+curl: (7) Failed to connect to localhost port 80 after 0 ms: Couldn't connect to server
+UNPRIVILEGED_LOAD=000
+BASE_LOAD=200
+P3-A
+P3-B
+INVALID_LOAD=400
+P3-A
+P3-B
+curl: (52) Empty reply from server
+CONCURRENT_LINES_A=13 CONCURRENT_LINES_B=20
+CONCURRENT_BAD_A=0 CONCURRENT_BAD_B=0
+P3_CLEANUP_READY

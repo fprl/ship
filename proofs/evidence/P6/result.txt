@@ -1,0 +1,14 @@
+PASS
+
+The ordinary human root key remained usable before, during and after the proof. A
+separate product key in `/etc/ship/authorized_keys`, restricted with OpenSSH's
+`restrict,command=`, could reach only the root-owned gateway. An arbitrary shell
+command arrived solely as `SSH_ORIGINAL_COMMAND`; no PTY or agent socket was present.
+PTY allocation, user rc execution, local forwarding and remote forwarding all failed
+closed. The SFTP subsystem was also converted into gateway input rather than executed.
+
+Atomically replacing the dedicated authorized-keys file immediately refused the old
+product key and accepted the new one while the human key continued working. The proof
+cleaned up its sshd fragment, gateway, keys and rc fixture and validated/reloaded sshd.
+No global forwarding or PTY settings need to change: confinement belongs to each
+product key, leaving break-glass access independent.

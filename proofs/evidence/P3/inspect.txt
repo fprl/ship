@@ -1,0 +1,2 @@
+ship-p3-a running docker.io/library/python:3.12-alpine map[8080/tcp:[{127.0.0.1 42621}]]
+ship-p3-b running docker.io/library/python:3.12-alpine map[8080/tcp:[{127.0.0.1 38751}]]
