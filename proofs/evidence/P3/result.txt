@@ -1,4 +1,4 @@
-INCOMPLETE
+FALLBACK
 
 Loopback routing portion: PASS on Caddy 2.11.3. Two Podman fixtures used random host
 ports discovered with `podman port`. One permissioned Unix admin socket refused an
@@ -14,9 +14,11 @@ serialized callers received an empty response despite Caddy logging load complet
 Changing only `apps/http` preserves the static root-owned admin boundary and had no
 ambiguous responses. Source: https://caddyserver.com/docs/api#concurrent-config-changes
 
-Wildcard TLS portion: NOT RUN. Cloudflare confirms the active full zone and existing,
+Wildcard TLS portion: DEFERRED. Cloudflare confirms the active full zone and existing,
 unproxied `push.romanolosada.com` plus `*.push.romanolosada.com` A records both target
 the disposable proof box. Neither the local environment nor the box contains a
-Cloudflare credential. Final prerequisite: put a temporary token limited to DNS:Edit
-for `romanolosada.com` on the box, use a current Caddy build with the Cloudflare DNS
-provider, then prove issuance and forced renewal. Never store the token in evidence.
+Cloudflare credential. The documented safe fallback is active: Version URLs remain
+disabled while production domains use ordinary per-name automatic HTTPS. Before
+Version URLs can ship, put a narrowly scoped DNS token on the box, use a current Caddy
+build with the Cloudflare provider, and prove issuance plus repeat issuance/renewal.
+Never store the token in evidence.

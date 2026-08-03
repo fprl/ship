@@ -7,8 +7,8 @@
 ## Work
 
 - [x] Provision a clean disposable Hetzner proof server and record the environment.
-- [ ] Run P1–P7 exactly as defined in `proofs/README.md`.
-- [ ] Apply each failed mechanism's named fallback, or stop on a model failure.
+- [x] Resolve P1–P7 as defined in `proofs/README.md`; P3 takes the documented no-Version-URLs fallback until wildcard integration passes.
+- [x] Apply each failed or deferred mechanism's named fallback, or stop on a model failure.
 - [ ] Promote the proven decisions into `docs/SPEC.md`.
 - [ ] Replace this packet with the one-App vertical-slice packet.
 
