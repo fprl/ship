@@ -17,6 +17,7 @@ import (
 const (
 	Version        = 1
 	MaxHeaderBytes = 64 * 1024
+	MaxBodyBytes   = 512 * 1024 * 1024
 )
 
 const (
@@ -50,7 +51,14 @@ type AppCreateArgs struct {
 type AppInspectArgs struct {
 	Name string `json:"name"`
 }
-type VersionCreateArgs struct{}
+type SourceNegotiateArgs struct {
+	Tree    string   `json:"tree"`
+	Objects []string `json:"objects"`
+}
+type VersionCreateArgs struct {
+	Tree    string `json:"tree,omitempty"`
+	Message string `json:"message,omitempty"`
+}
 type DeployArgs struct {
 	Version string `json:"version,omitempty"`
 }
@@ -62,6 +70,7 @@ type ActionArgs interface{ actionArgs() }
 
 func (*AppCreateArgs) actionArgs()        {}
 func (*AppInspectArgs) actionArgs()       {}
+func (*SourceNegotiateArgs) actionArgs()  {}
 func (*VersionCreateArgs) actionArgs()    {}
 func (*DeployArgs) actionArgs()           {}
 func (*OperationInspectArgs) actionArgs() {}
@@ -80,8 +89,33 @@ type AppRecordResult struct {
 // retained only so older walking-skeleton response fixtures remain readable.
 type Result struct {
 	AppRecordResult
-	Action string `json:"action,omitempty"`
-	Status string `json:"status,omitempty"`
+	Action      string   `json:"action,omitempty"`
+	Status      string   `json:"status,omitempty"`
+	Operation   string   `json:"operation,omitempty"`
+	Missing     []string `json:"missing,omitempty"`
+	Active      bool     `json:"active,omitempty"`
+	Stage       string   `json:"stage,omitempty"`
+	Success     *bool    `json:"success,omitempty"`
+	Error       *Error   `json:"error,omitempty"`
+	VersionID   string   `json:"version_id,omitempty"`
+	ImageDigest string   `json:"image_digest,omitempty"`
+}
+
+type SourceNegotiateResult struct {
+	Missing []string `json:"missing"`
+}
+type VersionCreateResult struct {
+	Operation string `json:"operation"`
+}
+type OperationInspectResult struct {
+	Operation   string `json:"operation"`
+	Action      string `json:"action"`
+	Active      bool   `json:"active"`
+	Stage       string `json:"stage,omitempty"`
+	Success     *bool  `json:"success,omitempty"`
+	Error       *Error `json:"error,omitempty"`
+	VersionID   string `json:"version_id,omitempty"`
+	ImageDigest string `json:"image_digest,omitempty"`
 }
 
 // Error is the product-wide safe error envelope. Details are deliberately
@@ -132,7 +166,19 @@ func DecodeResult(action string, result *Result) (any, error) {
 			return nil, errors.New("invalid App result")
 		}
 		return result.AppRecordResult, nil
-	case "version.create", "deploy", "operation.inspect":
+	case "source.negotiate":
+		return SourceNegotiateResult{Missing: result.Missing}, nil
+	case "version.create":
+		if result.Operation == "" {
+			return nil, errors.New("invalid version.create result")
+		}
+		return VersionCreateResult{Operation: result.Operation}, nil
+	case "operation.inspect":
+		if result.Operation == "" || result.Action == "" {
+			return nil, errors.New("invalid operation.inspect result")
+		}
+		return OperationInspectResult{Operation: result.Operation, Action: result.Action, Active: result.Active, Stage: result.Stage, Success: result.Success, Error: result.Error, VersionID: result.VersionID, ImageDigest: result.ImageDigest}, nil
+	case "deploy":
 		return nil, errors.New("unexpected result for action")
 	default:
 		return nil, errors.New("unsupported action result")
@@ -189,6 +235,19 @@ func (r Request) validate() error {
 	if _, err := hex.DecodeString(r.BodySHA256); err != nil {
 		return protocolError("invalid body_sha256")
 	}
+	if r.BodyBytes > MaxBodyBytes {
+		return protocolError("body exceeds MaxBodyBytes")
+	}
+	switch r.Action {
+	case "source.negotiate":
+		if r.BodyKind != "none" || r.BodyBytes != 0 {
+			return protocolError("source.negotiate cannot have a body")
+		}
+	case "version.create":
+		if r.BodyKind != "git-pack" {
+			return protocolError("version.create requires git-pack body")
+		}
+	}
 	return nil
 }
 
@@ -199,6 +258,8 @@ func (r *Request) DecodeArgs() error {
 		target = &AppCreateArgs{}
 	case "app.inspect":
 		target = &AppInspectArgs{}
+	case "source.negotiate":
+		target = &SourceNegotiateArgs{}
 	case "version.create":
 		target = &VersionCreateArgs{}
 	case "deploy":
@@ -228,6 +289,9 @@ func EncodeResponse(w io.Writer, response Response) error {
 }
 
 func decodeStrict(data []byte, dst any) error {
+	if err := rejectDuplicateKeys(data); err != nil {
+		return err
+	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
@@ -236,6 +300,72 @@ func decodeStrict(data []byte, dst any) error {
 	var extra json.RawMessage
 	if err := dec.Decode(&extra); err != io.EOF {
 		return errors.New("trailing JSON input")
+	}
+	return nil
+}
+
+func rejectDuplicateKeys(data []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	var walk func(json.Token) error
+	walk = func(tok json.Token) error {
+		d, ok := tok.(json.Delim)
+		if !ok {
+			return nil
+		}
+		if d == '{' {
+			seen := map[string]bool{}
+			for dec.More() {
+				key, err := dec.Token()
+				if err != nil {
+					return err
+				}
+				name, ok := key.(string)
+				if !ok {
+					return errors.New("invalid object key")
+				}
+				if seen[name] {
+					return fmt.Errorf("duplicate JSON object key %q", name)
+				}
+				seen[name] = true
+				value, err := dec.Token()
+				if err != nil {
+					return err
+				}
+				if err := walk(value); err != nil {
+					return err
+				}
+			}
+			_, err := dec.Token()
+			return err
+		}
+		if d == '[' {
+			for dec.More() {
+				value, err := dec.Token()
+				if err != nil {
+					return err
+				}
+				if err := walk(value); err != nil {
+					return err
+				}
+			}
+			_, err := dec.Token()
+			return err
+		}
+		return errors.New("unexpected JSON delimiter")
+	}
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	if err := walk(tok); err != nil {
+		return err
+	}
+	_, err = dec.Token()
+	if err != io.EOF {
+		if err == nil {
+			return errors.New("trailing JSON input")
+		}
+		return err
 	}
 	return nil
 }

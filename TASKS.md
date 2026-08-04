@@ -1,6 +1,8 @@
 # Current packet: one App, one process, one Route
 
-**Status:** READY. This packet is written but implementation has not started.
+**Status:** IN PROGRESS. Increments 1 (walking skeleton, b53400b) and 2 (App
+path green on the box through the forced gateway, 60e1a57) are committed.
+Increment 3 (Version path) is underway.
 
 **Cause:** Ship has a proven architecture and no product executable; this is
 missing behaviour, not a state model that permits a known bad state.

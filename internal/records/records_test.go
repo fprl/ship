@@ -1,6 +1,7 @@
 package records
 
 import (
+	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
@@ -8,6 +9,12 @@ import (
 	"testing"
 	"time"
 )
+
+func testVersion() Version {
+	v := Version{Schema: 1, ID: "v_1", App: "a_shop", CreatedAt: testTime(), Actor: "m_alice", Sponsor: "m_alice", SourceTree: "0123456789012345678901234567890123456789", ClientVersion: "ship/test", ImageDigest: "sha256:" + hex.EncodeToString(make([]byte, 32)), Process: Process{Name: "web", CommandForm: "shell", Shell: "./start", Port: 8080}, Routes: []Route{{Name: "default", Host: "shop.example.com", Path: "/", Process: "web"}}, Vars: map[string]string{"B": "2", "A": "1"}}
+	v.SpecDigest, _ = VersionSpecDigest(v)
+	return v
+}
 
 func testTime() time.Time { return time.Date(2026, 8, 4, 12, 0, 0, 123456789, time.UTC) }
 
@@ -133,5 +140,75 @@ func TestAppLockExcludesConcurrentLocker(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("second locker did not finish")
+	}
+}
+
+func TestVersionRoundTripDigestAndImmutableAllocation(t *testing.T) {
+	root := t.TempDir()
+	v := testVersion()
+	if err := CreateVersion(root, v); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadVersion(root, v.App, v.ID)
+	if err != nil || got.SpecDigest != v.SpecDigest {
+		t.Fatalf("version = %#v, %v", got, err)
+	}
+	if err := CreateVersion(root, v); !errors.Is(err, ErrAlreadyExists) {
+		t.Fatalf("replacement error = %v", err)
+	}
+	changed := v
+	changed.Process.Port = 8081
+	d, err := VersionSpecDigest(changed)
+	if err != nil || d == v.SpecDigest {
+		t.Fatalf("changed digest = %q, %v", d, err)
+	}
+	if d2, _ := VersionSpecDigest(v); d2 != v.SpecDigest {
+		t.Fatalf("digest is not stable")
+	}
+}
+
+func TestNextVersionIDUsesHighestPresentID(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "apps", "a_shop", "versions")
+	if err := os.MkdirAll(filepath.Join(dir, "v_1"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "v_3"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	got, err := NextVersionID(root, "a_shop")
+	if err != nil || got != "v_4" {
+		t.Fatalf("next = %q, %v", got, err)
+	}
+}
+
+func TestOperationRoundTripIDAndImmutability(t *testing.T) {
+	root := t.TempDir()
+	id, err := NewOperationID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(id) < 8 || !operationIDPattern.MatchString(id) {
+		t.Fatalf("operation ID = %q", id)
+	}
+	r := OperationRequest{Schema: 1, ID: id, Action: "version.create", App: "a_shop", Actor: "m_alice", Sponsor: "m_alice", CreatedAt: testTime(), Tree: "0123456789012345678901234567890123456789"}
+	if err := CreateOperationRequest(root, r); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := LoadOperationRequest(root, id); err != nil || got.ID != id {
+		t.Fatalf("request = %#v, %v", got, err)
+	}
+	res := OperationResult{Schema: 1, ID: id, Action: r.Action, Success: true, StartTime: testTime(), EndTime: testTime().Add(time.Second), Stage: "complete", Payload: OperationPayload{VersionID: "v_1"}}
+	if err := WriteOperationResult(root, res); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteOperationResult(root, res); !errors.Is(err, ErrAlreadyExists) {
+		t.Fatalf("result replacement = %v", err)
+	}
+	if got, err := LoadOperationResult(root, id); err != nil || got.Payload.VersionID != "v_1" {
+		t.Fatalf("result = %#v, %v", got, err)
+	}
+	if _, err := LoadOperationResult(root, "op_aaaaaaaa"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing result = %v", err)
 	}
 }
