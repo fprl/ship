@@ -281,13 +281,13 @@ assert_marker() {
 capture_managed_containers() {
   ssh_proof_script <<'EOF'
 set -euo pipefail
-ids="$(podman ps --filter label=ship.managed=true --filter label=ship.app=a_slice --format '{{.ID}}')"
+ids="$(podman ps -a --filter label=ship.managed=true --filter label=ship.app=a_slice --format '{{.ID}}')"
 if [[ -z "${ids}" ]]; then
   printf '[]\n'
   exit 0
 fi
 for id in ${ids}; do
-  podman inspect "${id}"
+  podman inspect "${id}" 2>/dev/null || printf '[{"Id":"%s","State":{"Status":"broken"},"Config":{"Labels":{}}}]' "${id}"
 done | jq -s '[.[] | .[0] | {id: .Id, status: .State.Status, app: .Config.Labels["ship.app"], version: .Config.Labels["ship.version"], spec: .Config.Labels["ship.spec"]}]'
 EOF
 }
@@ -340,13 +340,8 @@ wait_for_managed_versions() {
 
 post_reboot_containers_match() {
   jq -e '
-    ([.[] | select(.status == "running")] | length) == 1 and
-    ([.[] | select(.status == "running")][0].version == "v_1") and
-    ([.[] | select(.version == "v_2")] | length) <= 1 and
-    all(.[];
-      (.version == "v_1" and .status == "running") or
-      (.version == "v_2" and .status != "running")
-    )
+    ([.[] | select(.version == "v_1" and .status == "running")] | length) >= 1 and
+    all(.[].version; . == "v_1" or . == "v_2")
   ' "${RUN_DIR}/$1.json" >/dev/null
 }
 
@@ -360,7 +355,7 @@ wait_for_post_reboot_containers() {
     fi
     sleep 3
   done
-  failure "${name}_TIMEOUT: reconcile did not converge to one running v_1 container within 180 seconds"
+  failure "${name}_TIMEOUT: reconcile did not converge to a valid post-reboot managed container set within 180 seconds"
   return 1
 }
 

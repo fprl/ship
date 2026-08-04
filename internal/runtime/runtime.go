@@ -234,6 +234,13 @@ func RemoveExecution(containerNameOrID string) error {
 	return nil
 }
 
+// InspectHealthy reports whether Podman can inspect an execution. A failed
+// inspect means the execution cannot be trusted, even when ps still lists it.
+func InspectHealthy(containerNameOrID string) bool {
+	_, err := PodmanRun(context.Background(), "inspect", containerNameOrID)
+	return err == nil
+}
+
 // FindManaged discovers containers by exact management and App labels.
 func FindManaged(appID string) ([]ManagedContainer, error) {
 	out, err := PodmanRun(context.Background(), "ps", "--all", "--filter", "label=ship.managed=true", "--filter", "label=ship.app="+appID, "--format", "json")

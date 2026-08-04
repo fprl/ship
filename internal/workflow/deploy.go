@@ -27,6 +27,7 @@ var (
 	ReadinessGate          = runtime.ReadinessGate
 	ImageExists            = runtime.ImageExists
 	RemoveExecution        = runtime.RemoveExecution
+	InspectHealthy         = runtime.InspectHealthy
 	FindManaged            = runtime.FindManaged
 	CompileProjection      = edge.CompileProjection
 	ActivateProjection     = edge.Activate

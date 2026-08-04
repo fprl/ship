@@ -126,6 +126,23 @@ func TestRemoveExecution(t *testing.T) {
 	}
 }
 
+func TestInspectHealthyReportsInspectFailure(t *testing.T) {
+	old := PodmanRun
+	t.Cleanup(func() { PodmanRun = old })
+	PodmanRun = func(_ context.Context, args ...string) ([]byte, error) {
+		if args[0] == "inspect" && args[1] == "broken" {
+			return nil, errors.New("corrupt overlay")
+		}
+		return []byte("{}"), nil
+	}
+	if InspectHealthy("broken") {
+		t.Fatal("broken container reported healthy")
+	}
+	if !InspectHealthy("healthy") {
+		t.Fatal("healthy container reported broken")
+	}
+}
+
 func TestImageExistsUsesPodmanImageExists(t *testing.T) {
 	var calls [][]string
 	old := PodmanRun

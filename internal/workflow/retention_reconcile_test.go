@@ -266,6 +266,89 @@ func TestReconcilePresentCurrentImageRemovesDeadContainerAndRecreates(t *testing
 	}
 }
 
+func TestReconcileRemovesBrokenWarmParentButKeepsHealthyParent(t *testing.T) {
+	root, currentVersion, _ := deployFixture(t, true)
+	parentVersion := testVersion(t, root, "v_4", "sha256:"+strings.Repeat("4", 64))
+	now := time.Now().UTC()
+	parent := testDeployment(t, root, "d_4", parentVersion.ID, "", now)
+	current := records.Deployment{Schema: 1, ID: "d_5", App: currentVersion.App, Version: currentVersion.ID, Parent: parent.ID, Actor: "m_alice", Sponsor: "m_alice", CreatedAt: protocol.NewTimestamp(now), TriggerOperationID: "op_current"}
+	if err := records.CreateDeployment(root, current); err != nil {
+		t.Fatal(err)
+	}
+	if err := records.WriteCurrent(root, current.App, current.ID); err != nil {
+		t.Fatal(err)
+	}
+	writeBoxConfig(t, "domain = \"box.example\"\n")
+	old := saveWorkflowHooks()
+	t.Cleanup(func() { restoreWorkflowHooks(old) })
+	broken := managedFor(parentVersion, "broken-parent")
+	healthy := managedFor(parentVersion, "healthy-parent")
+	currentContainer := managedFor(currentVersion, "current")
+	FindManaged = func(string) ([]shipruntime.ManagedContainer, error) {
+		return []shipruntime.ManagedContainer{broken, healthy, currentContainer}, nil
+	}
+	InspectHealthy = func(name string) bool { return name != "broken-parent" }
+	removed := []string{}
+	RemoveExecution = func(name string) error {
+		removed = append(removed, name)
+		return nil
+	}
+	ObservedPort = func(string, int) (int, error) { return 18080, nil }
+	ReadinessGate = func(records.Version, string, int) error { return nil }
+	CompileProjection = func([]edge.AppInput) ([]byte, error) { return []byte(`{"ok":true}`), nil }
+	ActivateProjection = func(string, []byte) error { return nil }
+
+	var output bytes.Buffer
+	oldWriter := log.Writer()
+	log.SetOutput(&output)
+	t.Cleanup(func() { log.SetOutput(oldWriter) })
+	if err := RunReconcile(root); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(removed, []string{"broken-parent"}) {
+		t.Fatalf("removed executions = %#v", removed)
+	}
+	if !strings.Contains(output.String(), "repaired App=a_shop Version=v_4 execution=broken-parent") {
+		t.Fatalf("broken warm parent repair was not reported: %q", output.String())
+	}
+}
+
+func TestReconcileRemovesBrokenCurrentAndRecreatesInOnePass(t *testing.T) {
+	root, version, _ := deployFixture(t, true)
+	writeBoxConfig(t, "domain = \"box.example\"\n")
+	old := saveWorkflowHooks()
+	t.Cleanup(func() { restoreWorkflowHooks(old) })
+	created := false
+	FindManaged = func(string) ([]shipruntime.ManagedContainer, error) {
+		if created {
+			return []shipruntime.ManagedContainer{managedFor(version, "recreated")}, nil
+		}
+		return []shipruntime.ManagedContainer{managedFor(version, "broken-current")}, nil
+	}
+	InspectHealthy = func(name string) bool { return name != "broken-current" }
+	removed := []string{}
+	RemoveExecution = func(name string) error {
+		removed = append(removed, name)
+		return nil
+	}
+	ImageExists = func(string) bool { return true }
+	CreateProcessContainer = func(records.Version, string) (string, error) {
+		created = true
+		return "recreated", nil
+	}
+	ObservedPort = func(string, int) (int, error) { return 18080, nil }
+	ReadinessGate = func(records.Version, string, int) error { return nil }
+	CompileProjection = func([]edge.AppInput) ([]byte, error) { return []byte(`{"ok":true}`), nil }
+	ActivateProjection = func(string, []byte) error { return nil }
+
+	if err := RunReconcile(root); err != nil {
+		t.Fatal(err)
+	}
+	if !created || !reflect.DeepEqual(removed, []string{"broken-current"}) {
+		t.Fatalf("broken current repair: created=%v removed=%v", created, removed)
+	}
+}
+
 func TestReconcileNeverRemovesImagesOrVersions(t *testing.T) {
 	root, v, _ := deployFixture(t, true)
 	testVersion(t, root, "v_1", "sha256:"+strings.Repeat("1", 64))

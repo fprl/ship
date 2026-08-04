@@ -71,9 +71,26 @@ func reconcileApp(root string, app records.App, box manifest.BoxConfig) {
 		logReconcileDegraded(app.ID, "managed executions could not be discovered", err)
 		return
 	}
+	healthy := make([]shipruntime.ManagedContainer, 0, len(managed))
+	for _, item := range managed {
+		name := containerIdentity(item)
+		if name == "" {
+			logReconcileDegraded(app.ID, "managed execution has no ID", nil)
+			continue
+		}
+		if !InspectHealthy(name) {
+			if removeErr := RemoveExecution(name); removeErr != nil {
+				logReconcileDegraded(app.ID, "broken execution could not be removed", removeErr)
+				continue
+			}
+			log.Printf("ship reconcile: repaired App=%s Version=%s execution=%s: broken execution removed", app.ID, item.Labels["ship.version"], name)
+			continue
+		}
+		healthy = append(healthy, item)
+	}
 	warmVersion := reconcileWarmParent(root, app.ID, current, box.RetentionParentsFor)
 	currentContainer := ""
-	for _, item := range managed {
+	for _, item := range healthy {
 		if exactIdentity(item, version) && item.Running {
 			currentContainer = containerIdentity(item)
 			break
@@ -83,7 +100,7 @@ func reconcileApp(root string, app records.App, box manifest.BoxConfig) {
 		logReconcileDegraded(app.ID, "current Version image is missing: "+version.ImageDigest, nil)
 		return
 	}
-	for _, item := range managed {
+	for _, item := range healthy {
 		if exactIdentity(item, version) && item.Running {
 			continue
 		}
@@ -94,10 +111,6 @@ func reconcileApp(root string, app records.App, box manifest.BoxConfig) {
 			}
 		}
 		name := containerIdentity(item)
-		if name == "" {
-			logReconcileDegraded(app.ID, "managed execution has no ID", nil)
-			continue
-		}
 		if removeErr := RemoveExecution(name); removeErr != nil {
 			logReconcileDegraded(app.ID, "stale execution could not be removed", removeErr)
 		}
