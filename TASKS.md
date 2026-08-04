@@ -28,6 +28,49 @@ The real-box fixture uses:
 - `slice.push.romanolosada.com` as an ordinary production hostname with
   per-name Caddy automatic HTTPS—not a Version URL and not wildcard TLS.
 
+## Plan (supervisor)
+
+Execution runs as five increments, each ending in observable behavior — never
+one layer at a time. Waves split only on disjoint file ownership.
+
+1. **Walking skeleton** — Go module, `cmd/ship`, typed results and the one
+   error envelope, protocol-v1 framing, thin Kong CLI, integration harness
+   that runs and fails.
+2. **App path** — `app create` and `app inspect --json` end-to-end through the
+   forced gateway: strict App record, atomic publication, bootstrap identity.
+3. **Version path** — strict `app.toml` parse, exact dirty/untracked context
+   capture, incremental object transfer, isolated Podman build, immutable
+   Version, `version create` and `operation inspect`.
+4. **Deployment path** — fresh container from the Version record, observed
+   loopback port, bounded health gate, Deployment record, atomic `current`,
+   compiled routes, one scoped Caddy replacement, `deploy`.
+5. **Failure proof** — an unhealthy candidate leaves `current`, Caddy and the
+   served response unchanged; the Hetzner exit test goes green.
+
+Dependencies for this packet — allowed: `github.com/alecthomas/kong`,
+`github.com/pelletier/go-toml/v2`, `golang.org/x/sys/unix` (flock), the
+standard library, and external OpenSSH/Git/Podman/`systemd-run` as processes.
+Not in this packet: Cobra/Viper, go-git, Go SSH implementations,
+Podman/systemd/Caddy SDKs, TUI/styling libraries, testify. `golang.org/x/term`
+waits for secret input, which is out of this slice. Proven choices are
+promoted to SPEC §Decisions when the packet closes.
+
+Package boundaries are planned, but a directory is created only when a wave
+needs it: `cli`, `client`, `protocol`, `manifest`, `gateway`, `records`,
+`version`, `runtime`, `edge`, `workflow` under `internal/`. Import rules,
+enforced at every integration review:
+
+- `client` never imports workflow, records, runtime or edge; box packages
+  never import `cli` or `client`; only `protocol` and `manifest` are shared,
+  and they stay pure (no filesystem effects, no authority decisions).
+- `workflow` coordinates effect-owning packages; effect-owning packages never
+  call back into `workflow`.
+- CLI commands are thin adapters: human output and `--json` render the same
+  typed result; no `map[string]any` across the protocol; error codes are
+  added only as this slice needs them.
+- If this one slice fills all ten planned packages, stop and report the
+  boundary smell — the package budget for all of v0 is about eight.
+
 ## Work
 
 - [ ] Create the minimal Go module and one `cmd/ship` executable. Add only
