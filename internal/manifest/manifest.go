@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/pelletier/go-toml/v2"
@@ -56,9 +57,11 @@ type BoxConfig struct {
 	StorageRoot string
 	// Domain is deliberately configured in box.toml for this packet. The
 	// choice is to be promoted to SPEC §4.2 when the vertical slice closes.
-	Domain        string
-	DefaultLimits *Limits
-	AdminSocket   string
+	Domain              string
+	DefaultLimits       *Limits
+	AdminSocket         string
+	RetentionVersions   int
+	RetentionParentsFor time.Duration
 }
 
 type FieldError struct {
@@ -125,7 +128,7 @@ func ParseBoxConfig(data []byte) (BoxConfig, error) {
 	v := validator{}
 	known := map[string]bool{"storage_root": true, "domain": true, "default_limits": true, "edge": true, "webhook": true, "retention": true, "backup": true}
 	checkTop(raw, known, &v)
-	c := BoxConfig{StorageRoot: "/var/lib/ship", AdminSocket: "/run/caddy/admin.sock"}
+	c := BoxConfig{StorageRoot: "/var/lib/ship", AdminSocket: "/run/caddy/admin.sock", RetentionVersions: 10, RetentionParentsFor: 24 * time.Hour}
 	if x, ok := raw["storage_root"]; ok {
 		c.StorageRoot = stringValue(x, "storage_root", &v)
 		if c.StorageRoot == "" {
@@ -145,6 +148,9 @@ func ParseBoxConfig(data []byte) (BoxConfig, error) {
 	}
 	if x, ok := raw["edge"]; ok {
 		parseEdge(x, &c, &v)
+	}
+	if x, ok := raw["retention"]; ok {
+		parseRetention(x, &c, &v)
 	}
 	if e := v.err(); e != nil {
 		return BoxConfig{}, e
@@ -169,9 +175,41 @@ func checkTop(raw map[string]any, known map[string]bool, v *validator) {
 			v.add(k, "unknown field")
 		}
 	}
-	for _, k := range []string{"webhook", "version_urls", "routes", "bindings", "retention", "backup"} {
+	for _, k := range []string{"webhook", "version_urls", "routes", "bindings", "backup"} {
 		if _, ok := raw[k]; ok {
 			v.add(k, "unsupported in this slice")
+		}
+	}
+}
+
+func parseRetention(x any, c *BoxConfig, v *validator) {
+	m, ok := x.(map[string]any)
+	if !ok {
+		v.add("retention", "must be a table")
+		return
+	}
+	for k := range m {
+		if k != "versions" && k != "parents_for" {
+			v.add("retention."+k, "unknown field")
+		}
+	}
+	if x, ok := m["versions"]; ok {
+		n, valid := integer(x)
+		if !valid {
+			v.add("retention.versions", "must be an integer")
+		} else if n <= 0 {
+			v.add("retention.versions", "must be positive")
+		} else {
+			c.RetentionVersions = n
+		}
+	}
+	if x, ok := m["parents_for"]; ok {
+		s := stringValue(x, "retention.parents_for", v)
+		d, err := time.ParseDuration(s)
+		if err != nil || d <= 0 {
+			v.add("retention.parents_for", "must be a positive duration")
+		} else {
+			c.RetentionParentsFor = d
 		}
 	}
 }

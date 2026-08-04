@@ -3,6 +3,7 @@ package manifest
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestParseAppManifestMinimal(t *testing.T) {
@@ -115,12 +116,12 @@ admin_socket = "/run/caddy.sock"
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.StorageRoot != "/srv/ship" || c.AdminSocket != "/run/caddy.sock" || c.Domain != "push.romanolosada.com" || c.DefaultLimits.Memory != "1g" || c.DefaultLimits.CPU != 2 {
+	if c.StorageRoot != "/srv/ship" || c.AdminSocket != "/run/caddy.sock" || c.Domain != "push.romanolosada.com" || c.DefaultLimits.Memory != "1g" || c.DefaultLimits.CPU != 2 || c.RetentionVersions != 10 || c.RetentionParentsFor != 24*time.Hour {
 		t.Fatalf("config = %#v", c)
 	}
 	c, err = ParseBoxConfig([]byte(`domain = "push.romanolosada.com"
 `))
-	if err != nil || c.StorageRoot != "/var/lib/ship" || c.AdminSocket != "/run/caddy/admin.sock" {
+	if err != nil || c.StorageRoot != "/var/lib/ship" || c.AdminSocket != "/run/caddy/admin.sock" || c.RetentionVersions != 10 || c.RetentionParentsFor != 24*time.Hour {
 		t.Fatalf("defaults = %#v, err=%v", c, err)
 	}
 }
@@ -128,8 +129,6 @@ admin_socket = "/run/caddy.sock"
 func TestParseBoxConfigRefusals(t *testing.T) {
 	_, err := ParseBoxConfig([]byte(`domain="box.example.com"
 webhook="x"
-[retention]
-versions=10
 [backup]
 destination="x"
 [edge]
@@ -138,9 +137,37 @@ wat=true
 	if err == nil {
 		t.Fatal("accepted unsupported box config")
 	}
-	for _, want := range []string{"webhook", "retention", "backup", "edge.wat"} {
+	for _, want := range []string{"webhook", "backup", "edge.wat"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q missing %q", err, want)
 		}
+	}
+}
+
+func TestParseBoxConfigRetention(t *testing.T) {
+	c, err := ParseBoxConfig([]byte(`domain="box.example.com"
+[retention]
+versions = 3
+parents_for = "48h"
+`))
+	if err != nil || c.RetentionVersions != 3 || c.RetentionParentsFor != 48*time.Hour {
+		t.Fatalf("config = %#v, err=%v", c, err)
+	}
+	for name, data := range map[string]string{
+		"invalid duration": `domain="box.example.com"
+[retention]
+parents_for="yesterday"`,
+		"invalid count": `domain="box.example.com"
+[retention]
+versions=0`,
+		"unknown field": `domain="box.example.com"
+[retention]
+wat=true`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := ParseBoxConfig([]byte(data)); err == nil {
+				t.Fatal("accepted invalid retention config")
+			}
+		})
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -291,5 +292,120 @@ func TestOperationRoundTripIDAndImmutability(t *testing.T) {
 	}
 	if _, err := LoadOperationResult(root, "op_aaaaaaaa"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("missing result = %v", err)
+	}
+}
+
+func testDeployment(id, version, parent string) Deployment {
+	return Deployment{Schema: 1, ID: id, App: "a_shop", Version: version, Parent: parent, Actor: "m_alice", Sponsor: "m_alice", CreatedAt: protocol.NewTimestamp(testTime()), TriggerOperationID: "op_aaaaaaaa"}
+}
+
+func TestListHistorySortsNumericIDsAndRejectsMalformedRecords(t *testing.T) {
+	root := t.TempDir()
+	if err := CreateApp(root, testApp()); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"v_10", "v_2", "v_1"} {
+		version := testVersion()
+		version.ID = id
+		version.SpecDigest, _ = VersionSpecDigest(version)
+		if err := CreateVersion(root, version); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []string{"d_10", "d_2", "d_1"} {
+		if err := CreateDeployment(root, testDeployment(id, "v_1", "")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	versions, err := ListVersions(root, "a_shop")
+	if err != nil || len(versions) != 3 || versions[0].ID != "v_1" || versions[1].ID != "v_2" || versions[2].ID != "v_10" {
+		t.Fatalf("versions = %#v, %v", versions, err)
+	}
+	deployments, err := ListDeployments(root, "a_shop")
+	if err != nil || len(deployments) != 3 || deployments[0].ID != "d_1" || deployments[1].ID != "d_2" || deployments[2].ID != "d_10" {
+		t.Fatalf("deployments = %#v, %v", deployments, err)
+	}
+	path := filepath.Join(root, "apps", "a_shop", "versions", "v_2", "version.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data = append(data[:len(data)-1], []byte(`,"unexpected":true}`)...)
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := func() error { _, err := ListVersions(root, "a_shop"); return err }(); err == nil || !strings.Contains(err.Error(), "v_2") {
+		t.Fatalf("malformed Version error = %v", err)
+	}
+}
+
+func TestParentVersionResolvesCurrentParent(t *testing.T) {
+	root := t.TempDir()
+	if err := CreateApp(root, testApp()); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"v_1", "v_2"} {
+		version := testVersion()
+		version.ID = id
+		version.SpecDigest, _ = VersionSpecDigest(version)
+		if err := CreateVersion(root, version); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := CreateDeployment(root, testDeployment("d_1", "v_1", "")); err != nil {
+		t.Fatal(err)
+	}
+	if err := CreateDeployment(root, testDeployment("d_3", "v_2", "d_1")); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteCurrent(root, "a_shop", "d_3"); err != nil {
+		t.Fatal(err)
+	}
+	deploymentID, versionID, err := ParentVersion(root, "a_shop")
+	if err != nil || deploymentID != "d_1" || versionID != "v_1" {
+		t.Fatalf("parent = %q, %q, %v", deploymentID, versionID, err)
+	}
+}
+
+func TestParentVersionRefusesNoParentAndNoCurrent(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		current     string
+		wantCurrent bool
+	}{
+		{name: "no current"},
+		{name: "no parent", current: "d_1", wantCurrent: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			if err := CreateApp(root, testApp()); err != nil {
+				t.Fatal(err)
+			}
+			version := testVersion()
+			if err := CreateVersion(root, version); err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantCurrent {
+				if err := CreateDeployment(root, testDeployment(tc.current, version.ID, "")); err != nil {
+					t.Fatal(err)
+				}
+				if err := WriteCurrent(root, "a_shop", tc.current); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, _, err := ParentVersion(root, "a_shop"); !errors.Is(err, ErrParentNotFound) {
+				t.Fatalf("error = %v", err)
+			}
+		})
+	}
+}
+
+func TestHistoryListsRefuseAbsentApp(t *testing.T) {
+	root := t.TempDir()
+	if _, err := ListVersions(root, "a_missing"); !errors.Is(err, ErrAppNotFound) {
+		t.Fatalf("versions error = %v", err)
+	}
+	if _, err := ListDeployments(root, "a_missing"); !errors.Is(err, ErrAppNotFound) {
+		t.Fatalf("deployments error = %v", err)
 	}
 }
