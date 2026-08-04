@@ -272,7 +272,8 @@ func createOperationWithBody(root string, member records.Member, req protocol.Re
 		}
 	}
 	unit := "ship-op-" + opID + ".service"
-	if err := systemdRun("--unit="+unit, "/usr/local/bin/ship", "_operation-run", opID); err != nil {
+	// Containers must outlive the launching operation unit; conmon lives in the unit cgroup.
+	if err := systemdRun("--unit="+unit, "--property=KillMode=process", "/usr/local/bin/ship", "_operation-run", opID); err != nil {
 		cleanup()
 		return failure(req.RequestID, protocol.CodeProtocolViolation, "could not launch operation")
 	}

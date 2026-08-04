@@ -25,6 +25,7 @@ FIXTURE_DIR=""
 VERSION_OPERATION=""
 DEPLOYMENT_ID=""
 VERSION_ID=""
+VERSION_ID_2=""
 DEPLOYMENT_RECORD=""
 
 failure() {
@@ -474,7 +475,7 @@ run_slice_version() {
     git config user.name "Ship proof" &&
     git config user.email "ship-proof@example.invalid" &&
     printf '%s\n' 'FROM docker.io/library/python:3-alpine' 'COPY server.py /server.py' 'EXPOSE 8000' 'CMD ["python", "/server.py"]' >Dockerfile &&
-    printf '%s\n' 'from http.server import BaseHTTPRequestHandler, HTTPServer' '' 'class Handler(BaseHTTPRequestHandler):' '    def do_GET(self):' '        if self.path == "/":' '            body = b"placeholder"' '        elif self.path == "/up":' '            body = b"ok"' '        else:' '            self.send_response(404)' '            self.end_headers()' '            return' '        self.send_response(200)' '        self.send_header("Content-Length", str(len(body)))' '        self.end_headers()' '        self.wfile.write(body)' '' 'HTTPServer(("0.0.0.0", 8000), Handler).serve_forever()' >server.py &&
+    printf '%s\n' 'from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer' '' 'class Handler(BaseHTTPRequestHandler):' '    timeout = 10' '' '    def _handle(self, head):' '        if self.path == "/":' '            body = b"placeholder"' '        elif self.path == "/up":' '            body = b"ok"' '        else:' '            self.send_response(404)' '            self.send_header("Content-Length", "0")' '            self.end_headers()' '            return' '        self.send_response(200)' '        self.send_header("Content-Length", str(len(body)))' '        self.end_headers()' '        if not head:' '            self.wfile.write(body)' '' '    def do_GET(self):' '        self._handle(False)' '' '    def do_HEAD(self):' '        self._handle(True)' '' 'class FixtureHTTPServer(ThreadingHTTPServer):' '    daemon_threads = True' '' 'FixtureHTTPServer(("0.0.0.0", 8000), Handler).serve_forever()' >server.py &&
     printf '%s\n' 'app = "slice"' 'box = "ship-proof"' '' '[processes]' 'web = { healthcheck = { http = "/up" } }' >app.toml &&
     printf '%s\n' 'secret.txt' >.dockerignore &&
     printf '%s\n' 'never-ships' >secret.txt &&
@@ -605,7 +606,7 @@ EOF
 
 verify_invariants() {
   local deploy_json active_http route_id route_identity inspect_json
-  local version_id_2 deployment_id_2 operation_2
+  local deployment_id_2 operation_2
   export SHIP_TARGET SHIP_KNOWN_HOSTS="${KNOWN_HOSTS_FILE}" SHIP_IDENTITY="${PRODUCT_IDENTITY}"
 
   if ! run_product_probe_with_timeout "VERIFY_INVARIANTS_DEPLOY_2" "${RUN_DIR}/deploy-2-output" 600 \
@@ -614,7 +615,7 @@ verify_invariants() {
   if ! jq -e '.ok == true and .result.success == true and .result.version_id == "v_4" and .result.deployment_id == "d_2"' <<<"${deploy_json}" >/dev/null; then
     failure "VERIFY_INVARIANTS_SECOND_DEPLOY_INVALID: second deploy did not produce v_4 and d_2"; return 1
   fi
-  version_id_2="$(jq -er '.result.version_id' <<<"${deploy_json}")"
+  VERSION_ID_2="$(jq -er '.result.version_id' <<<"${deploy_json}")"
   deployment_id_2="$(jq -er '.result.deployment_id' <<<"${deploy_json}")"
   operation_2="$(jq -er '.result.operation // .result.operation_id' <<<"${deploy_json}")"
   if ! ssh_proof cat /var/lib/ship/apps/a_slice/current >"${RUN_DIR}/current-2" || ! printf '%s\n' "${deployment_id_2}" | cmp -s - "${RUN_DIR}/current-2"; then
@@ -623,7 +624,7 @@ verify_invariants() {
   if ! ssh_proof cat "/var/lib/ship/apps/a_slice/deployments/${deployment_id_2}.json" >"${RUN_DIR}/deployment-2.json"; then
     failure "VERIFY_INVARIANTS_DEPLOYMENT_2_FETCH_FAILED: unable to fetch d_2 record"; return 1
   fi
-  if ! jq -e --arg v "${version_id_2}" --arg p "${DEPLOYMENT_ID}" --arg op "${operation_2}" '.version == $v and .parent == $p and .operation_id == $op' "${RUN_DIR}/deployment-2.json" >/dev/null; then
+  if ! jq -e --arg v "${VERSION_ID_2}" --arg p "${DEPLOYMENT_ID}" --arg op "${operation_2}" '.version == $v and .parent == $p and .operation_id == $op' "${RUN_DIR}/deployment-2.json" >/dev/null; then
     failure "VERIFY_INVARIANTS_DEPLOYMENT_2_INVALID: d_2 does not name v_4, parent d_1, and its trigger operation"; return 1
   fi
   if ! cmp -s "${DEPLOYMENT_RECORD}" <(ssh_proof cat /var/lib/ship/apps/a_slice/deployments/d_1.json); then
@@ -639,11 +640,129 @@ EOF
   route_id="$(jq -er '[.servers[]?.routes[]? | select((."@id" // "") | startswith("ship/"))][0]."@id"' <<<"${active_http}")"
   route_identity="${route_id#ship/}"
   route_identity="${route_identity//\//|}"
-  if [[ "${route_id}" != "ship/a_slice/${deployment_id_2}/${version_id_2}/web/web" ]]; then
+  if [[ "${route_id}" != "ship/a_slice/${deployment_id_2}/${VERSION_ID_2}/web/web" ]]; then
     failure "VERIFY_INVARIANTS_CADDY_ROUTE_STALE: active route does not name d_2 and v_4"; return 1
   fi
   if ! inspect_json="$("${REPO_ROOT}/dist/ship" app inspect slice --json)" || ! jq -e '.result.current.deployment == "d_2" and .result.current.version == "v_4"' <<<"${inspect_json}" >/dev/null; then
     failure "VERIFY_INVARIANTS_INSPECT_STALE: app inspect does not name d_2 and v_4"; return 1
+  fi
+}
+
+fixture_unhealthy_deploy() {
+  local status
+  if (cd -- "${FIXTURE_DIR}" && "${REPO_ROOT}/dist/ship" deploy --json); then
+    status=0
+  else
+    status=$?
+  fi
+  printf '%s\n' "${status}" >"${RUN_DIR}/unhealthy-deploy-status"
+  return 0
+}
+
+verify_unhealthy_candidate() {
+  local active_http failed_version_id container_ids container_id container_json
+  local deploy_status health_status
+  export SHIP_TARGET SHIP_KNOWN_HOSTS="${KNOWN_HOSTS_FILE}" SHIP_IDENTITY="${PRODUCT_IDENTITY}"
+
+  if ! ssh_proof cat /var/lib/ship/apps/a_slice/current >"${RUN_DIR}/unhealthy-current-before"; then
+    failure "VERIFY_UNHEALTHY_CURRENT_CAPTURE_FAILED: unable to capture the pre-state current ref"
+    return 1
+  fi
+  if ! printf '%s\n' d_2 | cmp -s - "${RUN_DIR}/unhealthy-current-before"; then
+    failure "VERIFY_UNHEALTHY_CURRENT_PRESTATE_INVALID: expected pre-state current ref d_2"
+    return 1
+  fi
+  if ! ssh_proof bash -s <<'EOF' >"${RUN_DIR}/unhealthy-caddy-before"
+curl --fail --silent --show-error --unix-socket /run/caddy/admin.sock http://localhost/config/apps/http -H 'Host: localhost'
+EOF
+  then
+    failure "VERIFY_UNHEALTHY_CADDY_CAPTURE_FAILED: unable to capture the pre-state Caddy projection"
+    return 1
+  fi
+  if ! jq -S . "${RUN_DIR}/unhealthy-caddy-before" >"${RUN_DIR}/unhealthy-caddy-before-sorted"; then
+    failure "VERIFY_UNHEALTHY_CADDY_PRESTATE_INVALID: pre-state Caddy projection is not valid JSON"
+    return 1
+  fi
+  if ! production_curl "VERIFY_UNHEALTHY_PRESTATE_PRODUCTION"; then return 1; fi
+  cp -- "${RUN_DIR}/VERIFY_UNHEALTHY_PRESTATE_PRODUCTION-body" "${RUN_DIR}/unhealthy-production-before"
+
+  if ! (cd -- "${FIXTURE_DIR}" && sed -i.bak \
+    -e 's/body = b"ship-slice-ok"/body = b"ship-slice-bad"/' \
+    -e 's/            body = b"ok"/            body = b"unhealthy"\n            self.send_response(500)/' \
+    -e 's/        self.send_response(200)/        if self.path != "\/up": self.send_response(200)/' \
+    server.py && rm -f -- server.py.bak); then
+    failure "VERIFY_UNHEALTHY_FIXTURE_EDIT_FAILED: unable to make only the fixture candidate unhealthy"
+    return 1
+  fi
+  if ! (cd -- "${FIXTURE_DIR}" && grep -F -A2 'elif self.path == "/up":' server.py | grep -Fq 'self.send_response(500)'); then
+    failure "VERIFY_UNHEALTHY_FIXTURE_MUTATION_INVALID: edited server.py did not make /up return HTTP 500"
+    return 1
+  fi
+
+  if ! run_product_probe_with_timeout "VERIFY_UNHEALTHY_DEPLOY" "${RUN_DIR}/unhealthy-deploy-output" 600 fixture_unhealthy_deploy; then
+    return 1
+  fi
+  deploy_status="$(<"${RUN_DIR}/unhealthy-deploy-status")"
+  if [[ "${deploy_status}" == 0 ]]; then
+    failure "VERIFY_UNHEALTHY_DEPLOY_SUCCEEDED: unhealthy candidate deploy unexpectedly succeeded"
+    return 1
+  fi
+  if ! jq -e '.result.success == false and .result.stage == "candidate"' \
+    < <(tail -n 1 "${RUN_DIR}/unhealthy-deploy-output") >/dev/null; then
+    failure "VERIFY_UNHEALTHY_DEPLOY_RESULT_INVALID: failure was not a candidate-stage unsuccessful result"
+    return 1
+  fi
+
+  failed_version_id=""
+  if failed_version_id="$(jq -er '.result.version_id' < <(tail -n 1 "${RUN_DIR}/unhealthy-deploy-output") 2>/dev/null)"; then
+    if [[ ! "${failed_version_id}" =~ ^v_[1-9][0-9]*$ ]]; then
+      failure "VERIFY_UNHEALTHY_VERSION_ID_INVALID: failed result contained an invalid Version ID"
+      return 1
+    fi
+    if [[ -n "$(ssh_proof podman ps -aq --filter "label=ship.version=${failed_version_id}")" ]]; then
+      failure "VERIFY_UNHEALTHY_CANDIDATE_REMAINS: failed candidate container still exists"
+      return 1
+    fi
+  else
+    failure "VERIFY_UNHEALTHY_VERSION_ID_INVALID: failed result did not contain a Version ID"
+    return 1
+  fi
+  if [[ -z "$(ssh_proof podman ps -q --filter label=ship.managed=true --filter "label=ship.version=${VERSION_ID_2}")" ]]; then
+    failure "VERIFY_UNHEALTHY_FALLBACK_CONTAINER_INVALID: no running container carries the current production version"
+    return 1
+  fi
+
+  if ! cmp -s "${RUN_DIR}/unhealthy-current-before" <(ssh_proof cat /var/lib/ship/apps/a_slice/current); then
+    failure "VERIFY_UNHEALTHY_CURRENT_CHANGED: unhealthy candidate changed current"
+    return 1
+  fi
+  if ssh_proof test -e /var/lib/ship/apps/a_slice/deployments/d_3.json; then
+    failure "VERIFY_UNHEALTHY_DEPLOYMENT_RECORD_PUBLISHED: unhealthy candidate published d_3"
+    return 1
+  fi
+  if ! active_http="$(ssh_proof bash -s <<'EOF'
+curl --fail --silent --show-error --unix-socket /run/caddy/admin.sock http://localhost/config/apps/http -H 'Host: localhost'
+EOF
+)"; then
+    failure "VERIFY_UNHEALTHY_CADDY_FETCH_FAILED: unable to read active Caddy projection after failure"
+    return 1
+  fi
+  if ! jq -S . <<<"${active_http}" >"${RUN_DIR}/unhealthy-caddy-after-sorted" || \
+    ! cmp -s "${RUN_DIR}/unhealthy-caddy-before-sorted" "${RUN_DIR}/unhealthy-caddy-after-sorted"; then
+    failure "VERIFY_UNHEALTHY_CADDY_CHANGED: unhealthy candidate changed active Caddy configuration"
+    return 1
+  fi
+  if ! production_curl "VERIFY_UNHEALTHY_POSTSTATE_PRODUCTION"; then return 1; fi
+  if ! grep -Fq ship-slice-ok "${RUN_DIR}/VERIFY_UNHEALTHY_POSTSTATE_PRODUCTION-body" || \
+    grep -Fq ship-slice-bad "${RUN_DIR}/VERIFY_UNHEALTHY_POSTSTATE_PRODUCTION-body"; then
+    failure "VERIFY_UNHEALTHY_PRODUCTION_CHANGED: production did not continue serving ship-slice-ok"
+    return 1
+  fi
+  health_status="$(curl --silent --show-error --max-time 10 -o /dev/null -w '%{http_code}' \
+    "https://${PROOF_SERVER_HOST}/up" 2>"${RUN_DIR}/unhealthy-production-health.stderr" || true)"
+  if [[ "${health_status}" != 200 ]]; then
+    failure "VERIFY_UNHEALTHY_PRODUCTION_HEALTH_CHANGED: production /up did not remain HTTP 200"
+    return 1
   fi
 }
 
@@ -658,10 +777,6 @@ production_curl() {
   done
   failure "${probe_name}_SERVING_FAILED: HTTPS did not return marker with HTTP 200 within 120 seconds"
   return 1
-}
-
-not_implemented() {
-  failure "not implemented: $1"
 }
 
 run_real_phase() {
@@ -690,7 +805,8 @@ main() {
   CURRENT_PHASE="verify-invariants"
   run_real_phase "verify-invariants" verify_invariants
   CURRENT_PHASE="verify-unhealthy-candidate"
-  not_implemented "verify-unhealthy-candidate"
+  run_real_phase "verify-unhealthy-candidate" verify_unhealthy_candidate
+  printf '%s\n' 'VERTICAL SLICE PASS —'
 }
 
 main "$@"

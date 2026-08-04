@@ -101,7 +101,7 @@ func TestDeployCandidateFailureLeavesCurrentAndRemovesCandidateOnly(t *testing.T
 		t.Fatalf("candidate failure wrote Deployment: %v", err)
 	}
 	result, err := records.LoadOperationResult(root, op.ID)
-	if err != nil || result.Success || result.Stage != "candidate" || result.Error == nil || result.Error.Code != "candidate_failed" {
+	if err != nil || result.Success || result.Stage != "candidate" || result.Error == nil || result.Error.Code != "candidate_failed" || result.Payload.VersionID != op.Tree {
 		t.Fatalf("result = %#v, %v", result, err)
 	}
 }

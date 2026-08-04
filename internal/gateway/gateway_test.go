@@ -187,10 +187,10 @@ func TestVersionCreatePersistsRequestBeforeLaunchAndStagesExactBody(t *testing.T
 	t.Cleanup(func() { systemdRun = old })
 	var launched string
 	systemdRun = func(args ...string) error {
-		if len(args) != 4 || !strings.HasPrefix(args[0], "--unit=ship-op-op_") || !strings.HasSuffix(args[0], ".service") || args[1] != "/usr/local/bin/ship" || args[2] != "_operation-run" {
+		if len(args) != 5 || !strings.HasPrefix(args[0], "--unit=ship-op-op_") || !strings.HasSuffix(args[0], ".service") || args[1] != "--property=KillMode=process" || args[2] != "/usr/local/bin/ship" || args[3] != "_operation-run" {
 			t.Fatalf("systemd-run args = %#v", args)
 		}
-		launched = args[3]
+		launched = args[4]
 		r, err := records.LoadOperationRequest(root, launched)
 		if err != nil || r.App != "a_demo" {
 			t.Fatalf("request was not persisted before launch: %#v, %v", r, err)
@@ -223,7 +223,7 @@ func TestVersionCreateZeroBodyDoesNotCreateStagingFile(t *testing.T) {
 	old := systemdRun
 	t.Cleanup(func() { systemdRun = old })
 	var operation string
-	systemdRun = func(args ...string) error { operation = args[3]; return nil }
+	systemdRun = func(args ...string) error { operation = args[4]; return nil }
 	resp := run(t, "m_bootstrap", bodyRequest(t, "version.create", "demo", protocol.VersionCreateArgs{Tree: strings.Repeat("c", 40)}, nil))
 	if !resp.OK {
 		t.Fatalf("version.create response = %#v", resp)
@@ -248,7 +248,7 @@ func TestOperationInspectActiveTerminalAndUnknown(t *testing.T) {
 	old := systemdRun
 	t.Cleanup(func() { systemdRun = old })
 	var operation string
-	systemdRun = func(args ...string) error { operation = args[3]; return nil }
+	systemdRun = func(args ...string) error { operation = args[4]; return nil }
 	active := run(t, "m_bootstrap", bodyRequest(t, "version.create", "demo", protocol.VersionCreateArgs{Tree: strings.Repeat("d", 40)}, nil))
 	if !active.OK {
 		t.Fatalf("create response = %#v", active)

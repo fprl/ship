@@ -121,7 +121,7 @@ func TestRemoveExecution(t *testing.T) {
 	if err := RemoveExecution("candidate"); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(calls, [][]string{{"stop", "--time", "10", "candidate"}, {"rm", "--force", "candidate"}}) {
+	if !reflect.DeepEqual(calls, [][]string{{"rm", "--force", "--time=10", "candidate"}}) {
 		t.Fatalf("calls = %#v", calls)
 	}
 }

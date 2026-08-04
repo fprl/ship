@@ -179,12 +179,9 @@ func stableRunning(container string) error {
 	return nil
 }
 
-// RemoveExecution stops (with Podman's bounded stop timeout) and removes one execution.
+// RemoveExecution removes one execution with Podman's bounded forced stop.
 func RemoveExecution(containerNameOrID string) error {
-	if _, err := PodmanRun(context.Background(), "stop", "--time", "10", containerNameOrID); err != nil {
-		return fmt.Errorf("podman stop: %w", err)
-	}
-	if _, err := PodmanRun(context.Background(), "rm", "--force", containerNameOrID); err != nil {
+	if _, err := PodmanRun(context.Background(), "rm", "--force", "--time=10", containerNameOrID); err != nil {
 		return fmt.Errorf("podman rm: %w", err)
 	}
 	return nil

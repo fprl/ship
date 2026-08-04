@@ -62,7 +62,7 @@ func RunDeploy(root string, op records.OperationRequest) error {
 		if errors.As(err, &failure) {
 			stage, code, message = failure.stage, failure.code, failure.msg
 		}
-		if writeErr := writeResult(root, op, start, stage, false, code, message, records.OperationPayload{}); writeErr != nil {
+		if writeErr := writeResult(root, op, start, stage, false, code, message, records.OperationPayload{VersionID: op.Tree}); writeErr != nil {
 			return fmt.Errorf("%v; write terminal result: %w", err, writeErr)
 		}
 		return err
