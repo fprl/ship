@@ -34,6 +34,10 @@ var imageDigestRE = regexp.MustCompile(`^(?:sha256:)?[0-9a-fA-F]{64}$`)
 // retained as an immutable OCI digest, not converted into a mutable tag.
 var PodmanRun = defaultPodmanRun
 
+// SyncRun is replaceable by unit tests. The runner receives one complete sync
+// invocation and returns its stdout.
+var SyncRun = defaultSyncRun
+
 // GitRun is replaceable by unit tests for stage-specific failures. The normal
 // implementation always uses the system Git plumbing against the bare store.
 var GitRun = defaultGitRun
@@ -160,6 +164,11 @@ func execute(root, operationID string, req records.OperationRequest) (operationP
 	}
 	imageDigest, err := parseImageDigest(buildOutput)
 	if err != nil {
+		return operationPayload{}, &stageError{stage: "build", err: err}
+	}
+	// SPEC §13 requires retained image state to be durably flushed before it is
+	// trusted. Flush container storage before publishing the immutable Version.
+	if err := flushContainerStorage(context.Background()); err != nil {
 		return operationPayload{}, &stageError{stage: "build", err: err}
 	}
 
@@ -295,6 +304,30 @@ func defaultPodmanRun(ctx context.Context, args ...string) ([]byte, error) {
 		return nil, err
 	}
 	return stdout.Bytes(), nil
+}
+
+func defaultSyncRun(ctx context.Context, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, "sync", args...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		message := strings.TrimSpace(stderr.String())
+		if message != "" {
+			return nil, fmt.Errorf("%w: %s", err, message)
+		}
+		return nil, err
+	}
+	return stdout.Bytes(), nil
+}
+
+func flushContainerStorage(ctx context.Context) error {
+	if _, err := SyncRun(ctx, "-f", "/var/lib/containers/storage"); err == nil {
+		return nil
+	}
+	if _, err := SyncRun(ctx); err != nil {
+		return fmt.Errorf("container storage durability flush failed: %w", err)
+	}
+	return nil
 }
 
 func parseImageDigest(output []byte) (string, error) {

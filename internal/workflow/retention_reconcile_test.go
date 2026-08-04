@@ -1,8 +1,10 @@
 package workflow
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -149,6 +151,7 @@ func TestReconcileRecreatesMissingCurrentAndKeepsUnhealthyRouteObserved(t *testi
 		return []shipruntime.ManagedContainer{managedFor(v, created)}, nil
 	}
 	CreateProcessContainer = func(records.Version, string) (string, error) { created = "recreated"; return created, nil }
+	ImageExists = func(string) bool { return true }
 	ObservedPort = func(string, int) (int, error) { return 18081, nil }
 	ReadinessGate = func(records.Version, string, int) error { return errors.New("health endpoint failed") }
 	CompileProjection = func(inputs []edge.AppInput) ([]byte, error) {
@@ -164,6 +167,115 @@ func TestReconcileRecreatesMissingCurrentAndKeepsUnhealthyRouteObserved(t *testi
 	}
 	if created != "recreated" {
 		t.Fatalf("created container = %q", created)
+	}
+}
+
+func TestReconcileMissingCurrentImageLeavesDeadContainerUntouched(t *testing.T) {
+	root, v, _ := deployFixture(t, true)
+	writeBoxConfig(t, "domain = \"box.example\"\n")
+	old := saveWorkflowHooks()
+	t.Cleanup(func() { restoreWorkflowHooks(old) })
+	removed := []string{}
+	created := false
+	FindManaged = func(string) ([]shipruntime.ManagedContainer, error) {
+		dead := managedFor(v, "dead")
+		dead.Running = false
+		return []shipruntime.ManagedContainer{dead}, nil
+	}
+	ImageExists = func(digest string) bool { return digest == "not-the-current-image" }
+	RemoveExecution = func(name string) error { removed = append(removed, name); return nil }
+	CreateProcessContainer = func(records.Version, string) (string, error) { created = true; return "new", nil }
+
+	var output bytes.Buffer
+	oldWriter := log.Writer()
+	log.SetOutput(&output)
+	t.Cleanup(func() { log.SetOutput(oldWriter) })
+	if err := RunReconcile(root); err != nil {
+		t.Fatal(err)
+	}
+	if created || len(removed) != 0 {
+		t.Fatalf("missing image mutated runtime: created=%v removed=%v", created, removed)
+	}
+	if !strings.Contains(output.String(), "current Version image is missing: "+v.ImageDigest) {
+		t.Fatalf("missing image degradation not reported: %q", output.String())
+	}
+}
+
+func TestReconcilePresentCurrentImageRemovesDeadContainerAndRecreates(t *testing.T) {
+	root, v, _ := deployFixture(t, true)
+	writeBoxConfig(t, "domain = \"box.example\"\n")
+	old := saveWorkflowHooks()
+	t.Cleanup(func() { restoreWorkflowHooks(old) })
+	removed := []string{}
+	created := false
+	FindManaged = func(string) ([]shipruntime.ManagedContainer, error) {
+		if created {
+			return []shipruntime.ManagedContainer{managedFor(v, "new")}, nil
+		}
+		dead := managedFor(v, "dead")
+		dead.Running = false
+		return []shipruntime.ManagedContainer{dead}, nil
+	}
+	ImageExists = func(string) bool { return true }
+	RemoveExecution = func(name string) error { removed = append(removed, name); return nil }
+	CreateProcessContainer = func(records.Version, string) (string, error) { created = true; return "new", nil }
+	ObservedPort = func(string, int) (int, error) { return 18080, nil }
+	ReadinessGate = func(records.Version, string, int) error { return nil }
+	CompileProjection = func([]edge.AppInput) ([]byte, error) { return []byte(`{"ok":true}`), nil }
+	ActivateProjection = func(string, []byte) error { return nil }
+
+	if err := RunReconcile(root); err != nil {
+		t.Fatal(err)
+	}
+	if !created || !reflect.DeepEqual(removed, []string{"dead"}) {
+		t.Fatalf("replacement sequence: created=%v removed=%v", created, removed)
+	}
+}
+
+func TestReconcileSkipsEdgeWhenCaddySocketIsAbsent(t *testing.T) {
+	root, v, _ := deployFixture(t, true)
+	socket := "/tmp/ship-reconcile-missing-caddy.sock"
+	_ = os.Remove(socket)
+	writeBoxConfig(t, "domain = \"box.example\"\nedge = { admin_socket = \""+socket+"\" }\n")
+	old := saveWorkflowHooks()
+	t.Cleanup(func() { restoreWorkflowHooks(old) })
+	FindManaged = func(string) ([]shipruntime.ManagedContainer, error) {
+		return []shipruntime.ManagedContainer{managedFor(v, "current")}, nil
+	}
+	ObservedPort = func(string, int) (int, error) { return 18080, nil }
+	ReadinessGate = func(records.Version, string, int) error { return nil }
+	CompileProjection = edge.CompileProjection
+	ActivateProjection = edge.Activate
+
+	var output bytes.Buffer
+	oldWriter := log.Writer()
+	log.SetOutput(&output)
+	t.Cleanup(func() { log.SetOutput(oldWriter) })
+	if err := RunReconcile(root); err != nil {
+		t.Fatalf("reconcile error = %v", err)
+	}
+	if !strings.Contains(output.String(), "edge activation skipped: caddy not yet available; a following reconcile applies routes") {
+		t.Fatalf("reconcile note missing from log: %q", output.String())
+	}
+}
+
+func TestReconcileFailsWhenCaddyRejectsConfig(t *testing.T) {
+	root, v, _ := deployFixture(t, true)
+	writeBoxConfig(t, "domain = \"box.example\"\n")
+	old := saveWorkflowHooks()
+	t.Cleanup(func() { restoreWorkflowHooks(old) })
+	FindManaged = func(string) ([]shipruntime.ManagedContainer, error) {
+		return []shipruntime.ManagedContainer{managedFor(v, "current")}, nil
+	}
+	ObservedPort = func(string, int) (int, error) { return 18080, nil }
+	ReadinessGate = func(records.Version, string, int) error { return nil }
+	CompileProjection = func([]edge.AppInput) ([]byte, error) { return []byte(`{"ok":true}`), nil }
+	ActivateProjection = func(string, []byte) error {
+		return &edge.ActivationError{StatusCode: 400, BodyTail: "invalid config"}
+	}
+
+	if err := RunReconcile(root); err == nil {
+		t.Fatal("reconcile accepted Caddy config rejection")
 	}
 }
 

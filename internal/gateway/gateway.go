@@ -90,7 +90,12 @@ func RunOperation(operationID string) error {
 // ship-boot-barrier.service is a oneshot with ExecStart=/usr/local/bin/ship
 // _reconcile and WantedBy=multi-user.target; podman-restart.service and
 // caddy.service drop-ins both Require and follow that barrier; and
-// ship-reconcile.timer invokes a ship-reconcile.service every five minutes.
+// ship-routes.service is a oneshot with Requires=ship-boot-barrier.service
+// caddy.service, After=ship-boot-barrier.service caddy.service,
+// WantedBy=multi-user.target, and ExecStart=/usr/local/bin/ship _reconcile;
+// it runs the same workflow again once Caddy is up. ship-reconcile.timer
+// invokes a ship-reconcile.service every five minutes; the periodic timer is
+// unchanged.
 // Version URLs and candidates are absent by design: SPEC §13 reconcile accepts
 // no candidate or watch phase.
 func RunReconcile() error {

@@ -25,18 +25,28 @@ func TestRunOperationPublishesV1ThenV2AndCleansBuild(t *testing.T) {
 	t.Setenv("SHIP_STORAGE_ROOT", root)
 	t.Setenv("SHIP_BOX_CONFIG", config)
 	oldPodman := PodmanRun
-	t.Cleanup(func() { PodmanRun = oldPodman })
+	oldSync := SyncRun
+	t.Cleanup(func() { PodmanRun, SyncRun = oldPodman, oldSync })
+	var calls []string
 	PodmanRun = func(ctx context.Context, args ...string) ([]byte, error) {
 		if len(args) > 0 && args[0] == "build" {
+			calls = append(calls, "build")
 			return []byte("sha256:" + strings.Repeat("1", 64) + "\n"), nil
 		}
 		t.Fatalf("unexpected Podman invocation: %#v", args)
+		return nil, nil
+	}
+	SyncRun = func(ctx context.Context, args ...string) ([]byte, error) {
+		calls = append(calls, "sync "+strings.Join(args, " "))
 		return nil, nil
 	}
 
 	op1 := createVersionOperation(t, root, tree, pack)
 	if err := RunOperation(op1); err != nil {
 		t.Fatal(err)
+	}
+	if got, want := strings.Join(calls, ","), "build,sync -f /var/lib/containers/storage"; got != want {
+		t.Fatalf("runner order = %q, want %q", got, want)
 	}
 	v1, err := records.LoadVersion(root, "a_demo", "v_1")
 	if err != nil || v1.ImageDigest != "sha256:"+strings.Repeat("1", 64) {
@@ -59,6 +69,44 @@ func TestRunOperationPublishesV1ThenV2AndCleansBuild(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, "operations", op1, "staging.pack")); !os.IsNotExist(err) {
 		t.Fatalf("staging remained for op1: %v", err)
+	}
+}
+
+func TestRunOperationFlushFailurePreventsVersionPublication(t *testing.T) {
+	root, tree, pack := versionFixture(t, true, true)
+	config := filepath.Join(t.TempDir(), "box.toml")
+	if err := os.WriteFile(config, []byte("domain = \"example.test\"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SHIP_STORAGE_ROOT", root)
+	t.Setenv("SHIP_BOX_CONFIG", config)
+	oldPodman, oldSync := PodmanRun, SyncRun
+	t.Cleanup(func() { PodmanRun, SyncRun = oldPodman, oldSync })
+	PodmanRun = func(context.Context, ...string) ([]byte, error) {
+		return []byte("sha256:" + strings.Repeat("1", 64)), nil
+	}
+	var syncCalls [][]string
+	SyncRun = func(_ context.Context, args ...string) ([]byte, error) {
+		syncCalls = append(syncCalls, args)
+		return nil, errors.New("sync failed")
+	}
+
+	op := createVersionOperation(t, root, tree, pack)
+	if err := RunOperation(op); err == nil || !strings.Contains(err.Error(), "container storage durability flush failed") {
+		t.Fatalf("RunOperation error = %v", err)
+	}
+	result, err := records.LoadOperationResult(root, op)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Success || result.Stage != "build" || result.Error == nil {
+		t.Fatalf("flush failure result = %#v", result)
+	}
+	if len(syncCalls) != 2 || len(syncCalls[0]) != 2 || syncCalls[0][0] != "-f" || syncCalls[0][1] != "/var/lib/containers/storage" || len(syncCalls[1]) != 0 {
+		t.Fatalf("sync calls = %#v", syncCalls)
+	}
+	if _, err := records.LoadVersion(root, "a_demo", "v_1"); !errors.Is(err, records.ErrNotFound) {
+		t.Fatalf("published Version after flush failure: %v", err)
 	}
 }
 

@@ -25,6 +25,7 @@ var (
 	CreateProcessContainer = runtime.CreateProcessContainer
 	ObservedPort           = runtime.ObservedPort
 	ReadinessGate          = runtime.ReadinessGate
+	ImageExists            = runtime.ImageExists
 	RemoveExecution        = runtime.RemoveExecution
 	FindManaged            = runtime.FindManaged
 	CompileProjection      = edge.CompileProjection

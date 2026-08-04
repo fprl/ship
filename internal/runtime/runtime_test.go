@@ -126,6 +126,26 @@ func TestRemoveExecution(t *testing.T) {
 	}
 }
 
+func TestImageExistsUsesPodmanImageExists(t *testing.T) {
+	var calls [][]string
+	old := PodmanRun
+	t.Cleanup(func() { PodmanRun = old })
+	PodmanRun = func(_ context.Context, args ...string) ([]byte, error) {
+		calls = append(calls, append([]string(nil), args...))
+		if args[2] == "missing" {
+			return nil, errors.New("image not known")
+		}
+		return nil, nil
+	}
+	digest := "sha256:" + strings.Repeat("a", 64)
+	if !ImageExists(digest) || ImageExists("missing") || ImageExists("") {
+		t.Fatal("ImageExists returned the wrong result")
+	}
+	if !reflect.DeepEqual(calls, [][]string{{"image", "exists", digest}, {"image", "exists", "missing"}}) {
+		t.Fatalf("calls = %#v", calls)
+	}
+}
+
 func testVersion(form string) records.Version {
 	v := records.Version{ID: "v_3", App: "a_slice", ImageDigest: "sha256:" + strings.Repeat("a", 64), SpecDigest: "spec", Process: records.Process{Name: "web", Port: 8080, CommandForm: form, Shell: "exec app"}}
 	if form == "exec" {

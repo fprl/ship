@@ -1,7 +1,10 @@
 package workflow
 
 import (
+	"errors"
 	"log"
+	"strings"
+	"syscall"
 	"time"
 
 	"ship/internal/manifest"
@@ -28,7 +31,22 @@ func RunReconcile(root string) error {
 			return err
 		}
 	}
-	return activateAll(root, box.AdminSocket)
+	if err := activateAll(root, box.AdminSocket); err != nil {
+		if edgeUnavailable(err) {
+			log.Printf("ship reconcile: edge activation skipped: caddy not yet available; a following reconcile applies routes")
+			return nil
+		}
+		return err
+	}
+	return nil
+}
+
+func edgeUnavailable(err error) bool {
+	if errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ECONNREFUSED) {
+		return true
+	}
+	message := strings.ToLower(err.Error())
+	return strings.Contains(message, "no such file or directory") || strings.Contains(message, "connection refused")
 }
 
 func reconcileApp(root string, app records.App, box manifest.BoxConfig) {
@@ -56,8 +74,17 @@ func reconcileApp(root string, app records.App, box manifest.BoxConfig) {
 	warmVersion := reconcileWarmParent(root, app.ID, current, box.RetentionParentsFor)
 	currentContainer := ""
 	for _, item := range managed {
-		if exactIdentity(item, version) && item.Running && currentContainer == "" {
+		if exactIdentity(item, version) && item.Running {
 			currentContainer = containerIdentity(item)
+			break
+		}
+	}
+	if currentContainer == "" && !ImageExists(version.ImageDigest) {
+		logReconcileDegraded(app.ID, "current Version image is missing: "+version.ImageDigest, nil)
+		return
+	}
+	for _, item := range managed {
+		if exactIdentity(item, version) && item.Running {
 			continue
 		}
 		if warmVersion != "" && warmVersion != version.ID {

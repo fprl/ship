@@ -113,6 +113,15 @@ func CreateProcessContainer(v records.Version, processName string) (string, erro
 	return id, nil
 }
 
+// ImageExists reports whether Podman can resolve an image digest.
+func ImageExists(digest string) bool {
+	if digest == "" {
+		return false
+	}
+	_, err := PodmanRun(context.Background(), "image", "exists", digest)
+	return err == nil
+}
+
 // ObservedPort reads the ephemeral loopback host port immediately from Podman.
 func ObservedPort(containerNameOrID string, guestPort int) (int, error) {
 	out, err := PodmanRun(context.Background(), "port", containerNameOrID, fmt.Sprintf("%d/tcp", guestPort))
