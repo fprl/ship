@@ -1,8 +1,11 @@
 # Current packet: one App, one process, one Route
 
-**Status:** IN PROGRESS. Increments 1 (walking skeleton, b53400b) and 2 (App
-path green on the box through the forced gateway, 60e1a57) are committed.
-Increment 3 (Version path) is underway.
+**Status:** DONE. `./integration/vertical-slice.sh` prints `VERTICAL SLICE
+PASS` against the disposable proof server (ID 133872969). All five increments
+are committed: walking skeleton (b53400b), App path (60e1a57), Version path
+(b0ddbf7, 93d0751), Deployment path (6b447e6, f20b567), failure proof
+(a8c2f4c). Production Go is 4,652 lines plus 2,425 test lines, inside the
+5–7k budget. Findings are classified in NEXT; none block.
 
 **Cause:** Ship has a proven architecture and no product executable; this is
 missing behaviour, not a state model that permits a known bad state.
@@ -137,7 +140,27 @@ persist private keys, bearer tokens or secret values.
 If the exit test appears to require one of these, stop and report the leaked
 boundary instead of pulling the feature into this packet.
 
+## Work — all items completed
+
+Every Work item above shipped; the exit test is the evidence. (Checkboxes left
+as authored; this line records completion.)
+
 ## NEXT
 
-Empty. Findings enter here only after classification. The next product packet is
-not planned until this slice passes or a stop rule reports why it cannot.
+Classified findings from the passing slice. None are data-loss or
+serves-error; none block.
+
+- Warm parent containers accumulate across deploys (retention and orphan
+  reaping are deliberately the recovery packet's scope, SPEC §18 slice 2).
+- The post-activation serving watch accepts any 200–399 from local Caddy on
+  :80; strengthen to follow the routed target when rollback arrives.
+- The protocol response carries one merged result struct, so unrelated
+  zero-valued fields appear in JSON output; split into per-action results in
+  a later packet.
+- `_bootstrap` and the client's explicit --target/--known-hosts/--identity
+  flags are documented slice stand-ins for `member add` and the box registry.
+- The fixture app's PID 1 ignores SIGTERM, so every container stop waits the
+  10s kill timeout; harmless, but slows harness runs.
+- The git-native state-engine alternative was assessed and its document
+  removed (57bc116); if it ever returns, the narrow P8 git-ref power-cut
+  proof goes first.

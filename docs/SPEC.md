@@ -842,6 +842,28 @@ the cause and replacement invariant.
 - DO keep every destructive command honest about which bytes and snapshots it
   affects.
 
+### Decided by the first vertical slice (packet 1, 2026-08-04)
+
+- Dependencies proven sufficient for the client/box executable:
+  `github.com/alecthomas/kong`, `github.com/pelletier/go-toml/v2`,
+  `golang.org/x/sys/unix`, the standard library, and external
+  OpenSSH/Git/Podman/systemd-run as processes. Cobra/Viper, go-git, Go SSH
+  implementations and service SDKs stay out.
+- `box.toml` carries the box domain (`domain = "..."`); the default
+  production Route host `<app>.<box-domain>` and the subdomain auto-grant
+  hang off it. §4.2's example predates this field.
+- On a local-only box the podman image ID (`sha256:<hex>`) is the immutable
+  OCI digest a Version records; registry digests arrive only if a registry
+  ever does.
+- Caddy route identity is `@id = ship/<app>/<deployment>/<version>/<route>/<process>`.
+- Operation transient units launch with `KillMode=process`: a container's
+  conmon supervisor lives in the launching unit's cgroup, and default stop
+  cleanup kills it, which destroys production serving ~90s after the unit
+  exits. Operation units are launchers, never container supervisors.
+- Records and protocol share one canonical timestamp encoding (fixed
+  9-digit fractional UTC); two encodings of one instant is a proven flake
+  source.
+
 ### DON'T
 
 - DON'T add a resident Ship daemon for an imagined dashboard.

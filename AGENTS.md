@@ -17,9 +17,12 @@ Caddy, journald, `flock` and strict files.
 
 ## Status
 
-Pre-implementation handoff complete. The foundation proof suite closed with six
-PASS outcomes and the safe P3 wildcard fallback. `TASKS.md` holds the first
-one-App vertical slice. No product Go code exists yet.
+The first vertical slice is complete: `./integration/vertical-slice.sh`
+passes against the disposable proof server, covering one App, one immutable
+Version from a dirty tree, one health-gated Deployment served over
+production HTTPS, and the unchanged-on-failure proof. `TASKS.md` records the
+packet as DONE with classified NEXT findings. The next packet is not yet
+planned.
 
 ## Repository boundary
 
