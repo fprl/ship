@@ -13,6 +13,7 @@ readonly SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 readonly REPO_ROOT="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
 readonly KNOWN_HOSTS_FILE="${SCRIPT_DIR}/ship-proof.known_hosts"
 readonly SHIP_TARGET="${PROOF_SSH_USER}@${PROOF_SERVER_IPV4}"
+readonly SSHD_SHIP_FRAGMENT="/etc/ssh/sshd_config.d/40-ship.conf"
 
 CURRENT_PHASE="refusal-gate"
 DIAGNOSTICS_CAPTURED=0
@@ -39,11 +40,38 @@ ssh_product() {
     -q \
     -o BatchMode=yes \
     -o ConnectTimeout=10 \
+    -o IdentitiesOnly=yes \
     -o RequestTTY=no \
     -o StrictHostKeyChecking=yes \
     -o UserKnownHostsFile="${KNOWN_HOSTS_FILE}" \
     -i "${PRODUCT_IDENTITY}" \
     "${SHIP_TARGET}" "$@"
+}
+
+run_product_probe() {
+  local probe_name="$1"
+  local output_file="$2"
+  shift 2
+
+  ("$@" </dev/null >"${output_file}" 2>/dev/null) &
+  local probe_pid=$!
+  local deadline=$(( $(date +%s) + 30 ))
+  while kill -0 "${probe_pid}" 2>/dev/null; do
+    if (( $(date +%s) >= deadline )); then
+      kill -TERM "${probe_pid}" 2>/dev/null || true
+      sleep 1
+      kill -0 "${probe_pid}" 2>/dev/null && kill -KILL "${probe_pid}" 2>/dev/null || true
+      wait "${probe_pid}" 2>/dev/null || true
+      failure "${probe_name}_TIMEOUT: product-key SSH probe exceeded 30 seconds"
+      return 1
+    fi
+    sleep 1
+  done
+
+  if ! wait "${probe_pid}"; then
+    failure "${probe_name}_FAILED: product-key SSH probe failed"
+    return 1
+  fi
 }
 
 capture_diagnostics() {
@@ -66,6 +94,8 @@ capture_diagnostics() {
   ssh_proof journalctl --no-pager -n 100 -u sshd -u ssh -t sshd \
     | sed -E 's/(ssh-(rsa|ed25519)|ecdsa-[^[:space:]]+|SHA256:[A-Za-z0-9+/=]+|[A-Za-z0-9+/]{30,}={0,2})/[REDACTED]/g' \
     >"${artifact_dir}/sshd-auth-journal.txt" 2>&1 || true
+  ssh_proof 'sshd -T | grep -i authorizedkeysfile' \
+    >"${artifact_dir}/sshd-authorized-keys.txt" 2>&1 || true
   ssh_proof curl --fail --silent --show-error --unix-socket /run/caddy/admin.sock http://localhost/config/apps/http \
     | sed -E 's/("(password|secret|token|private_key|bearer)"[[:space:]]*:[[:space:]]*")[^"]*/\1[REDACTED]/Ig' \
     >"${artifact_dir}/caddy-http-config.json" 2>&1 || true
@@ -157,8 +187,32 @@ build_phase() {
 }
 
 pre_clean() {
-  if ! ssh_proof rm -f -- /usr/local/bin/ship /etc/ship/authorized_keys; then
+  if ! ssh_proof rm -f -- /usr/local/bin/ship /etc/ship/authorized_keys "${SSHD_SHIP_FRAGMENT}"; then
     failure "PRE_CLEAN_FAILED: unable to remove Ship-owned proof state"
+    return 1
+  fi
+  local sshd_status
+  if ssh_proof 'set -eu
+if sshd -t; then
+  :
+else
+  exit 42
+fi
+if systemctl cat ssh.service >/dev/null 2>&1; then
+  systemctl reload ssh
+elif systemctl cat sshd.service >/dev/null 2>&1; then
+  systemctl reload sshd
+else
+  exit 43
+fi'; then
+    :
+  else
+    sshd_status=$?
+    case "${sshd_status}" in
+      42) failure "PRE_CLEAN_SSHD_CONFIG_INVALID: effective sshd configuration failed validation after removing Ship fragment" ;;
+      43) failure "PRE_CLEAN_SSHD_UNIT_MISSING: neither ssh.service nor sshd.service exists" ;;
+      *) failure "PRE_CLEAN_SSHD_RELOAD_FAILED: unable to safely reload sshd after removing Ship fragment" ;;
+    esac
     return 1
   fi
   if ! ssh_proof rm -rf -- /var/lib/ship; then
@@ -184,6 +238,39 @@ install_box_artifacts() {
   fi
   if ! ssh_proof 'chown root:root /usr/local/bin/ship && chmod 0755 /usr/local/bin/ship && mkdir -p /etc/ship /var/lib/ship && chown root:root /etc/ship /var/lib/ship && chmod 0700 /etc/ship /var/lib/ship'; then
     failure "INSTALL_BOX_PERMISSIONS_FAILED: unable to install Ship directories"
+    return 1
+  fi
+
+  if ssh_proof "set -eu
+mkdir -p /etc/ssh/sshd_config.d
+printf '%s\\n' 'AuthorizedKeysFile .ssh/authorized_keys .ssh/authorized_keys2 /etc/ship/authorized_keys' > '${SSHD_SHIP_FRAGMENT}'
+chmod 0644 '${SSHD_SHIP_FRAGMENT}'
+if sshd -t; then
+  :
+else
+  rm -f -- '${SSHD_SHIP_FRAGMENT}' || exit 42
+  exit 41
+fi
+if systemctl cat ssh.service >/dev/null 2>&1; then
+  systemctl reload ssh
+elif systemctl cat sshd.service >/dev/null 2>&1; then
+  systemctl reload sshd
+else
+  exit 43
+fi"; then
+    :
+  else
+    sshd_status=$?
+    case "${sshd_status}" in
+      41) failure "INSTALL_SSHD_CONFIG_INVALID: sshd rejected Ship authorized-keys fragment; fragment removed" ;;
+      42) failure "INSTALL_SSHD_FRAGMENT_CLEANUP_FAILED: sshd validation failed and Ship fragment could not be removed" ;;
+      43) failure "INSTALL_SSHD_UNIT_MISSING: neither ssh.service nor sshd.service exists" ;;
+      *) failure "INSTALL_SSHD_RELOAD_FAILED: unable to safely reload sshd after installing Ship authorized-keys fragment" ;;
+    esac
+    return 1
+  fi
+  if ! ssh_proof true >/dev/null 2>&1; then
+    failure "INSTALL_BREAK_GLASS_LOST: human root key no longer works after sshd reload"
     return 1
   fi
 
@@ -220,20 +307,29 @@ configure_forced_key() {
   fi
 
   local gateway_output
-  if ! gateway_output="$(ssh_product </dev/null 2>/dev/null)"; then
-    failure "CONFIGURE_GATEWAY_FAILED: disposable product key did not reach the gateway"
+  if ! run_product_probe "CONFIGURE_GATEWAY" "${RUN_DIR}/gateway-output" ssh_product; then
     return 1
   fi
+  gateway_output="$(<"${RUN_DIR}/gateway-output")"
   if [[ -z "${gateway_output}" ]]; then
     failure "CONFIGURE_GATEWAY_EMPTY: gateway returned no protocol response"
     return 1
   fi
 
-  if ssh \
-    -q -tt -o BatchMode=yes -o ConnectTimeout=10 \
-    -o StrictHostKeyChecking=yes -o UserKnownHostsFile="${KNOWN_HOSTS_FILE}" \
-    -o RequestTTY=force -i "${PRODUCT_IDENTITY}" "${SHIP_TARGET}" </dev/null >/dev/null 2>&1; then
-    failure "CONFIGURE_RESTRICT_PTY_ACCEPTED: product key obtained an interactive shell"
+  if ! ssh_proof rm -f -- /root/ship-escape-marker >/dev/null 2>&1; then
+    failure "CONFIGURE_ESCAPE_MARKER_PREP_FAILED: unable to clear restrict probe marker"
+    return 1
+  fi
+  if ! run_product_probe "CONFIGURE_RESTRICT_COMMAND" "${RUN_DIR}/restrict-output" \
+    ssh_product 'touch /root/ship-escape-marker'; then
+    return 1
+  fi
+  if ! grep -Fq '"protocol":1' "${RUN_DIR}/restrict-output"; then
+    failure "CONFIGURE_RESTRICT_COMMAND_NOT_CAPTURED: arbitrary command did not return a protocol envelope"
+    return 1
+  fi
+  if ! ssh_proof test '!' -e /root/ship-escape-marker >/dev/null 2>&1; then
+    failure "CONFIGURE_RESTRICT_COMMAND_ESCAPED: product key must not execute arbitrary commands; arbitrary command created the escape marker"
     return 1
   fi
   if ! ssh_proof true >/dev/null 2>&1; then
@@ -266,8 +362,12 @@ run_slice() {
     failure "RUN_SLICE_APP_RECORD_FETCH_FAILED: unable to fetch strict App record"
     return 1
   fi
-  if ! jq -S -e . <<<"${inspect_json}" >"${RUN_DIR}/inspect.json" || \
-    ! jq -S -e . <<<"${box_json}" >"${RUN_DIR}/box-app.json" || \
+  if ! jq -e '.ok == true and .result.id == "a_slice"' <<<"${inspect_json}" >/dev/null; then
+    failure "RUN_SLICE_APP_INSPECT_INVALID_RESULT: inspect output is not a successful slice App"
+    return 1
+  fi
+  if ! jq -S -e '.result | {id,name,created_at,creator,sponsor}' <<<"${inspect_json}" >"${RUN_DIR}/inspect.json" || \
+    ! jq -S -e '{id,name,created_at,creator,sponsor}' <<<"${box_json}" >"${RUN_DIR}/box-app.json" || \
     ! cmp -s "${RUN_DIR}/inspect.json" "${RUN_DIR}/box-app.json"; then
     failure "RUN_SLICE_APP_RECORD_MISMATCH: inspect output disagrees with strict App record"
     return 1

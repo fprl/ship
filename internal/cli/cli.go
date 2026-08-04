@@ -7,9 +7,11 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/alecthomas/kong"
 	"ship/internal/client"
+	"ship/internal/gateway"
 	"ship/internal/protocol"
 )
 
@@ -58,7 +60,13 @@ func Execute(args []string, in io.Reader, out, errOut io.Writer) error {
 		if len(args) != 2 || args[1] == "" {
 			return fmt.Errorf("usage: ship _gateway <identity-id>")
 		}
-		return gateway(in, out)
+		return gateway.Run(args[1], in, out)
+	}
+	if len(args) > 0 && args[0] == "_bootstrap" {
+		if len(args) != 2 || args[1] == "" {
+			return fmt.Errorf("usage: ship _bootstrap <member-slug>")
+		}
+		return gateway.Bootstrap(args[1], in, out)
 	}
 	var model CLI
 	parser, err := kong.New(&model, kong.Name("ship"), kong.Writers(errOut, errOut))
@@ -79,7 +87,7 @@ func Execute(args []string, in io.Reader, out, errOut io.Writer) error {
 	}
 	result, transportErr := client.Do(context.Background(), client.Config{Target: model.Target, KnownHosts: model.KnownHosts, Identity: model.Identity}, req)
 	if result.Raw != nil {
-		if err := render(out, result, jsonOutput); err != nil {
+		if err := render(out, result, jsonOutput, action); err != nil {
 			return err
 		}
 	}
@@ -103,7 +111,7 @@ func commandInfo(c *CLI, command string) (string, string, any, bool) {
 	}
 }
 
-func render(w io.Writer, result client.Result, jsonOutput bool) error {
+func render(w io.Writer, result client.Result, jsonOutput bool, action string) error {
 	if jsonOutput {
 		_, err := fmt.Fprintf(w, "%s\n", result.Raw)
 		return err
@@ -113,26 +121,30 @@ func render(w io.Writer, result client.Result, jsonOutput bool) error {
 		_, err := fmt.Fprintf(w, "%s: %s\n", response.Error.Code, response.Error.Message)
 		return err
 	}
-	_, err := fmt.Fprintf(w, "%s: %s\n", response.Result.Action, response.Result.Status)
-	return err
+	if response.Result != nil {
+		if app, ok := decodeAppResult(action, response.Result); ok {
+			return renderApp(w, app)
+		}
+		if response.Result.Action != "" || response.Result.Status != "" {
+			_, err := fmt.Fprintf(w, "%s: %s\n", response.Result.Action, response.Result.Status)
+			return err
+		}
+	}
+	return fmt.Errorf("invalid typed result")
 }
 
-func gateway(in io.Reader, out io.Writer) error {
-	data, err := io.ReadAll(in)
+func decodeAppResult(action string, result *protocol.Result) (protocol.AppRecordResult, bool) {
+	value, err := protocol.DecodeResult(action, result)
 	if err != nil {
-		return err
+		return protocol.AppRecordResult{}, false
 	}
-	req, _, decodeErr := protocol.DecodeRequest(data)
-	if decodeErr != nil {
-		response := protocol.Response{Protocol: protocol.Version, RequestID: "unknown", OK: false}
-		if e, ok := decodeErr.(*protocol.Error); ok {
-			response.Error = e
-		} else {
-			response.Error = &protocol.Error{Code: protocol.CodeProtocolViolation, Message: "invalid request"}
-		}
-		return protocol.EncodeResponse(out, response)
-	}
-	return protocol.EncodeResponse(out, protocol.NewNotImplemented(req.RequestID, req.Action))
+	app, ok := value.(protocol.AppRecordResult)
+	return app, ok
+}
+
+func renderApp(w io.Writer, result protocol.AppRecordResult) error {
+	_, err := fmt.Fprintf(w, "id: %s\nname: %s\ncreated_at: %s\ncreator: %s\nsponsor: %s\n", result.ID, result.Name, result.CreatedAt.Format(time.RFC3339Nano), result.Creator, result.Sponsor)
+	return err
 }
 
 func Main() int { return run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr) }

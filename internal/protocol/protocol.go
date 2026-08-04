@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -22,6 +23,10 @@ const (
 	CodeUnsupported       = "unsupported"
 	CodeProtocolViolation = "protocol_violation"
 	CodeNotImplemented    = "not_implemented"
+	CodeUnauthorized      = "unauthorized"
+	CodeAlreadyExists     = "already_exists"
+	CodeNotFound          = "not_found"
+	CodeInvalidName       = "invalid_name"
 )
 
 // Request is the strict JSON header. Args is decoded into an action-specific
@@ -63,10 +68,20 @@ func (*OperationInspectArgs) actionArgs() {}
 
 func (r Request) TypedArgs() ActionArgs { return r.parsedArgs }
 
-// Result is the typed result used by this walking skeleton.
+type AppRecordResult struct {
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	CreatedAt time.Time `json:"created_at"`
+	Creator   string    `json:"creator"`
+	Sponsor   string    `json:"sponsor"`
+}
+
+// Result is the response result for the current slice. The legacy fields are
+// retained only so older walking-skeleton response fixtures remain readable.
 type Result struct {
-	Action string `json:"action"`
-	Status string `json:"status"`
+	AppRecordResult
+	Action string `json:"action,omitempty"`
+	Status string `json:"status,omitempty"`
 }
 
 // Error is the product-wide safe error envelope. Details are deliberately
@@ -101,6 +116,27 @@ func NewNotImplemented(requestID, action string) Response {
 		Code: CodeNotImplemented, Message: "this command is not implemented yet",
 		Details: &ErrorDetails{Action: action},
 	}}
+}
+
+func NewAppResult(requestID string, app AppRecordResult) Response {
+	return Response{Protocol: Version, RequestID: requestID, OK: true, Result: &Result{AppRecordResult: app}}
+}
+
+func DecodeResult(action string, result *Result) (any, error) {
+	if result == nil {
+		return nil, errors.New("missing result")
+	}
+	switch action {
+	case "app.create", "app.inspect":
+		if result.ID == "" || result.Name == "" || result.Creator == "" || result.Sponsor == "" || result.CreatedAt.IsZero() {
+			return nil, errors.New("invalid App result")
+		}
+		return result.AppRecordResult, nil
+	case "version.create", "deploy", "operation.inspect":
+		return nil, errors.New("unexpected result for action")
+	default:
+		return nil, errors.New("unsupported action result")
+	}
 }
 
 func (r Response) MarshalJSON() ([]byte, error) {
