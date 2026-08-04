@@ -148,7 +148,7 @@ func dispatch(root string, member records.Member, req protocol.Request, body []b
 		if err != nil {
 			return failure(req.RequestID, protocol.CodeProtocolViolation, "source negotiation failed")
 		}
-		return protocol.Response{Protocol: protocol.Version, RequestID: req.RequestID, OK: true, Result: &protocol.Result{Missing: missing}}
+		return protocol.NewResult(req.RequestID, protocol.SourceNegotiateResult{Missing: missing})
 	case "version.create":
 		args := req.TypedArgs().(*protocol.VersionCreateArgs)
 		return createVersion(root, member, req, *args, body)
@@ -191,7 +191,7 @@ func listVersions(root, requestID, app string) protocol.Response {
 	for _, v := range versions {
 		items = append(items, protocol.VersionSummary{ID: v.ID, CreatedAt: v.CreatedAt, Actor: v.Actor, Message: v.Message, ImageDigest: v.ImageDigest, SourceTree: v.SourceTree})
 	}
-	return protocol.Response{Protocol: protocol.Version, RequestID: requestID, OK: true, Result: &protocol.Result{Versions: items}}
+	return protocol.NewResult(requestID, protocol.VersionListResult{Versions: items})
 }
 
 func inspectVersion(root, requestID, app, versionID string) protocol.Response {
@@ -205,13 +205,13 @@ func inspectVersion(root, requestID, app, versionID string) protocol.Response {
 		}
 		return failure(requestID, protocol.CodeProtocolViolation, "could not inspect Version")
 	}
-	return protocol.Response{Protocol: protocol.Version, RequestID: requestID, OK: true, Result: &protocol.Result{Version: &protocol.VersionProjection{
+	return protocol.NewResult(requestID, protocol.VersionInspectResult{Version: protocol.VersionProjection{
 		Schema: v.Schema, ID: v.ID, App: v.App, CreatedAt: v.CreatedAt, Actor: v.Actor, Sponsor: v.Sponsor, Message: v.Message,
 		SourceTree: v.SourceTree, ClientVersion: v.ClientVersion, ImageDigest: v.ImageDigest, Process: protocol.VersionProcess{
 			Name: v.Process.Name, CommandForm: v.Process.CommandForm, Shell: v.Process.Shell, Exec: v.Process.Exec, Port: v.Process.Port,
 			Limits: versionLimits(v.Process.Limits), HealthcheckHTTP: v.Process.HealthcheckHTTP,
 		}, Routes: versionRoutes(v.Routes), Vars: v.Vars, SpecDigest: v.SpecDigest,
-	}}}
+	}})
 }
 
 func versionLimits(l *records.ProcessLimits) *protocol.ProcessLimits {
@@ -240,7 +240,7 @@ func listDeployments(root, requestID, app string) protocol.Response {
 	for _, d := range deployments {
 		items = append(items, protocol.DeploymentSummary{ID: d.ID, Version: d.Version, Parent: d.Parent, Actor: d.Actor, CreatedAt: d.CreatedAt, Reason: d.Reason, TriggerOperation: d.TriggerOperationID})
 	}
-	return protocol.Response{Protocol: protocol.Version, RequestID: requestID, OK: true, Result: &protocol.Result{Deployments: items}}
+	return protocol.NewResult(requestID, protocol.DeploymentListResult{Deployments: items})
 }
 
 func negotiateSource(root string, offered []string) ([]string, error) {
@@ -376,14 +376,14 @@ func createOperationWithBody(root string, member records.Member, req protocol.Re
 		cleanup()
 		return failure(req.RequestID, protocol.CodeProtocolViolation, "could not launch operation")
 	}
-	return protocol.Response{Protocol: protocol.Version, RequestID: req.RequestID, OK: true, Result: &protocol.Result{Operation: opID}}
+	return protocol.NewResult(req.RequestID, operationResult(req.Action, opID))
 }
 
 func inspectApp(root, requestID string, a records.App) protocol.Response {
-	result := protocol.Result{AppRecordResult: protocol.AppRecordResult{ID: a.ID, Name: a.Name, CreatedAt: a.CreatedAt, Creator: a.Creator, Sponsor: a.Sponsor}, Current: &protocol.AppInspectCurrent{}, Runtime: &protocol.AppInspectRuntime{}, Route: &protocol.AppInspectRoute{}}
+	result := protocol.AppInspectResult{AppRecordResult: protocol.AppRecordResult{ID: a.ID, Name: a.Name, CreatedAt: a.CreatedAt, Creator: a.Creator, Sponsor: a.Sponsor}, Current: protocol.AppInspectCurrent{}, Runtime: protocol.AppInspectRuntime{}, Route: protocol.AppInspectRoute{}}
 	current, err := records.ReadCurrent(root, a.ID)
 	if errors.Is(err, records.ErrNotFound) {
-		return protocol.Response{Protocol: protocol.Version, RequestID: requestID, OK: true, Result: &result}
+		return protocol.NewResult(requestID, result)
 	}
 	if err != nil {
 		return failure(requestID, protocol.CodeProtocolViolation, "could not inspect current deployment")
@@ -396,9 +396,9 @@ func inspectApp(root, requestID string, a records.App) protocol.Response {
 	if err != nil {
 		return failure(requestID, protocol.CodeProtocolViolation, "could not inspect current Version")
 	}
-	result.Current = &protocol.AppInspectCurrent{Deployment: d.ID, Version: v.ID}
+	result.Current = protocol.AppInspectCurrent{Deployment: d.ID, Version: v.ID}
 	if len(v.Routes) > 0 {
-		result.Route = &protocol.AppInspectRoute{Host: v.Routes[0].Host}
+		result.Route = protocol.AppInspectRoute{Host: v.Routes[0].Host}
 	}
 	managed, err := runtime.FindManaged(a.ID)
 	if err != nil {
@@ -412,7 +412,7 @@ func inspectApp(root, requestID string, a records.App) protocol.Response {
 		if name == "" {
 			name = item.Name
 		}
-		result.Runtime = &protocol.AppInspectRuntime{Container: name, Running: item.Running}
+		result.Runtime = protocol.AppInspectRuntime{Container: name, Running: item.Running}
 		if item.Running {
 			port, portErr := runtime.ObservedPort(name, v.Process.Port)
 			if portErr == nil {
@@ -421,7 +421,18 @@ func inspectApp(root, requestID string, a records.App) protocol.Response {
 		}
 		break
 	}
-	return protocol.Response{Protocol: protocol.Version, RequestID: requestID, OK: true, Result: &result}
+	return protocol.NewResult(requestID, result)
+}
+
+func operationResult(action, operation string) any {
+	switch action {
+	case "version.create":
+		return protocol.VersionCreateResult{Operation: operation}
+	case "deploy":
+		return protocol.DeployResult{Operation: operation}
+	default:
+		return protocol.RollbackResult{Operation: operation}
+	}
 }
 
 func writeStaging(path string, body []byte) error {
@@ -456,7 +467,7 @@ func inspectOperation(root, requestID, operationID string) protocol.Response {
 	}
 	result, err := records.LoadOperationResult(root, operationID)
 	if errors.Is(err, records.ErrNotFound) {
-		return protocol.Response{Protocol: protocol.Version, RequestID: requestID, OK: true, Result: &protocol.Result{Operation: operationID, Action: request.Action, Active: true}}
+		return protocol.NewResult(requestID, protocol.OperationInspectResult{Operation: operationID, Action: request.Action, Active: true})
 	}
 	if err != nil {
 		return failure(requestID, protocol.CodeProtocolViolation, "could not inspect operation")
@@ -466,10 +477,10 @@ func inspectOperation(root, requestID, operationID string) protocol.Response {
 		resultError = &protocol.Error{Code: result.Error.Code, Message: result.Error.Message}
 	}
 	success := result.Success
-	return protocol.Response{Protocol: protocol.Version, RequestID: requestID, OK: true, Result: &protocol.Result{
+	return protocol.NewResult(requestID, protocol.OperationInspectResult{
 		Operation: operationID, Action: result.Action, Stage: result.Stage, Active: false,
 		Success: &success, Error: resultError, VersionID: result.Payload.VersionID, DeploymentID: result.Payload.DeploymentID, ImageDigest: result.Payload.ImageDigest,
-	}}
+	})
 }
 
 func failure(requestID, code, message string) protocol.Response {

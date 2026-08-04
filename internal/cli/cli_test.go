@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -154,10 +155,8 @@ func TestRunResolvesConnectionFlagsFromEnvironment(t *testing.T) {
 
 func TestRenderExtendedAppInspectUsesTypedProjection(t *testing.T) {
 	created := protocol.NewTimestamp(time.Date(2026, 8, 4, 12, 0, 0, 1, time.UTC))
-	result := client.Result{Response: protocol.Response{Protocol: protocol.Version, RequestID: "r", OK: true, Result: &protocol.Result{
-		AppRecordResult: protocol.AppRecordResult{ID: "a_demo", Name: "demo", CreatedAt: created, Creator: "m_owner", Sponsor: "m_owner"},
-		Current:         &protocol.AppInspectCurrent{Deployment: "d_2", Version: "v_3"}, Runtime: &protocol.AppInspectRuntime{Container: "ctr", Running: true, Port: 18080}, Route: &protocol.AppInspectRoute{Host: "demo.box.example"},
-	}}}
+	raw, _ := json.Marshal(protocol.AppInspectResult{AppRecordResult: protocol.AppRecordResult{ID: "a_demo", Name: "demo", CreatedAt: created, Creator: "m_owner", Sponsor: "m_owner"}, Current: protocol.AppInspectCurrent{Deployment: "d_2", Version: "v_3"}, Runtime: protocol.AppInspectRuntime{Container: "ctr", Running: true, Port: 18080}, Route: protocol.AppInspectRoute{Host: "demo.box.example"}})
+	result := client.Result{Response: protocol.Response{Protocol: protocol.Version, RequestID: "r", OK: true, Result: raw}}
 	var out bytes.Buffer
 	if err := render(&out, result, false, "app.inspect"); err != nil {
 		t.Fatal(err)
@@ -171,7 +170,8 @@ func TestRenderExtendedAppInspectUsesTypedProjection(t *testing.T) {
 
 func TestRenderHistoryTablesAreAlignedAndStable(t *testing.T) {
 	ts := protocol.NewTimestamp(time.Date(2026, 8, 4, 12, 0, 0, 1, time.UTC))
-	result := client.Result{Response: protocol.Response{Protocol: protocol.Version, RequestID: "r", OK: true, Result: &protocol.Result{Versions: []protocol.VersionSummary{{ID: "v_1", CreatedAt: ts, Actor: "m_a", Message: "first", ImageDigest: "sha256:abc", SourceTree: "tree"}}}}}
+	raw, _ := json.Marshal(protocol.VersionListResult{Versions: []protocol.VersionSummary{{ID: "v_1", CreatedAt: ts, Actor: "m_a", Message: "first", ImageDigest: "sha256:abc", SourceTree: "tree"}}})
+	result := client.Result{Response: protocol.Response{Protocol: protocol.Version, RequestID: "r", OK: true, Result: raw}}
 	var out bytes.Buffer
 	if err := render(&out, result, false, "version.list"); err != nil {
 		t.Fatal(err)
@@ -180,7 +180,7 @@ func TestRenderHistoryTablesAreAlignedAndStable(t *testing.T) {
 		t.Fatalf("version table = %q", got)
 	}
 	out.Reset()
-	result.Response.Result = &protocol.Result{Deployments: []protocol.DeploymentSummary{{ID: "d_2", Version: "v_2", Parent: "d_1", Actor: "m_a", CreatedAt: ts, Reason: "deploy", TriggerOperation: "op_x"}}}
+	result.Response.Result, _ = json.Marshal(protocol.DeploymentListResult{Deployments: []protocol.DeploymentSummary{{ID: "d_2", Version: "v_2", Parent: "d_1", Actor: "m_a", CreatedAt: ts, Reason: "deploy", TriggerOperation: "op_x"}}})
 	if err := render(&out, result, false, "deployment.list"); err != nil {
 		t.Fatal(err)
 	}

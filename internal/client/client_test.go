@@ -316,27 +316,27 @@ func TestFakeSSHProcess(t *testing.T) {
 	if req.App != "slice" {
 		os.Exit(5)
 	}
-	respond := func(result *protocol.Result) {
-		_ = protocol.EncodeResponse(os.Stdout, protocol.Response{Protocol: protocol.Version, RequestID: req.RequestID, OK: true, Result: result})
+	respond := func(result any) {
+		_ = protocol.EncodeResponse(os.Stdout, protocol.NewResult(req.RequestID, result))
 	}
 	switch req.Action {
 	case "source.negotiate":
-		respond(&protocol.Result{Missing: []string{os.Getenv("SHIP_FAKE_MISSING")}})
+		respond(protocol.SourceNegotiateResult{Missing: []string{os.Getenv("SHIP_FAKE_MISSING")}})
 	case "version.create":
 		expected, _ := os.ReadFile(os.Getenv("SHIP_FAKE_EXPECTED"))
 		if !bytes.Equal(expected, body) {
 			os.Exit(4)
 		}
-		respond(&protocol.Result{Operation: "op_test"})
+		respond(protocol.VersionCreateResult{Operation: "op_test"})
 	case "deploy":
 		if os.Getenv("SHIP_FAKE_DEPLOY") != "1" {
 			os.Exit(6)
 		}
-		respond(&protocol.Result{Operation: "op_deploy"})
+		respond(protocol.DeployResult{Operation: "op_deploy"})
 	case "operation.inspect":
 		inspectArgs := req.TypedArgs().(*protocol.OperationInspectArgs)
 		if inspectArgs.Operation == "op_deploy" {
-			respond(&protocol.Result{Operation: "op_deploy", Action: "deploy", Stage: "watch", Success: boolPtr(true), VersionID: "v_test", DeploymentID: "d_test", ImageDigest: "sha256:test"})
+			respond(protocol.OperationInspectResult{Operation: "op_deploy", Action: "deploy", Stage: "watch", Success: boolPtr(true), VersionID: "v_test", DeploymentID: "d_test", ImageDigest: "sha256:test"})
 			break
 		}
 		countPath := os.Getenv("SHIP_FAKE_COUNT")
@@ -344,11 +344,11 @@ func TestFakeSSHProcess(t *testing.T) {
 		count, _ := strconv.Atoi(string(countBytes))
 		_ = os.WriteFile(countPath, []byte(strconv.Itoa(count+1)), 0o600)
 		if os.Getenv("SHIP_FAKE_FAIL") == "1" {
-			respond(&protocol.Result{Operation: "op_test", Action: "version.create", Stage: "publish", Success: boolPtr(false), Error: &protocol.Error{Code: "build_failed", Message: "image build failed"}})
+			respond(protocol.OperationInspectResult{Operation: "op_test", Action: "version.create", Stage: "publish", Success: boolPtr(false), Error: &protocol.Error{Code: "build_failed", Message: "image build failed"}})
 		} else if count < 2 {
-			respond(&protocol.Result{Operation: "op_test", Action: "version.create", Active: true, Stage: "building"})
+			respond(protocol.OperationInspectResult{Operation: "op_test", Action: "version.create", Active: true, Stage: "building"})
 		} else {
-			respond(&protocol.Result{Operation: "op_test", Action: "version.create", Stage: "publishing", Success: boolPtr(true), VersionID: "v_test", ImageDigest: "sha256:test"})
+			respond(protocol.OperationInspectResult{Operation: "op_test", Action: "version.create", Stage: "publishing", Success: boolPtr(true), VersionID: "v_test", ImageDigest: "sha256:test"})
 		}
 	}
 	os.Exit(0)

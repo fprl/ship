@@ -92,10 +92,10 @@ func TestTypedIncrementThreeArgsAndResults(t *testing.T) {
 	if args, ok := req.TypedArgs().(*VersionCreateArgs); !ok || args.Message != "hello" {
 		t.Fatalf("version args = %#v", req.TypedArgs())
 	}
-	if _, err := DecodeResult("version.create", &Result{Operation: "op_x"}); err != nil {
+	if _, err := DecodeResult("version.create", json.RawMessage(`{"operation":"op_x"}`)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := DecodeResult("operation.inspect", &Result{Operation: "op_x", Action: "version.create"}); err != nil {
+	if _, err := DecodeResult("operation.inspect", json.RawMessage(`{"operation":"op_x","action":"version.create"}`)); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -138,7 +138,7 @@ func TestRollbackArgsHaveNoVersionAndCarryOperationResult(t *testing.T) {
 	if _, ok := req.TypedArgs().(*RollbackArgs); !ok {
 		t.Fatalf("rollback args = %#v", req.TypedArgs())
 	}
-	value, err := DecodeResult("rollback", &Result{Operation: "op_rollback"})
+	value, err := DecodeResult("rollback", json.RawMessage(`{"operation":"op_rollback"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,10 +170,12 @@ func TestHistoryArgsAndResultsStrictRoundTrip(t *testing.T) {
 			t.Fatalf("%s args were not typed", tc.action)
 		}
 	}
-	if _, err := DecodeResult("version.list", &Result{Versions: []VersionSummary{{ID: "v_1", CreatedAt: NewTimestamp(time.Now().UTC()), Actor: "m_a"}}}); err != nil {
+	listJSON, _ := json.Marshal(VersionListResult{Versions: []VersionSummary{{ID: "v_1", CreatedAt: NewTimestamp(time.Now().UTC()), Actor: "m_a"}}})
+	if _, err := DecodeResult("version.list", listJSON); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := DecodeResult("deployment.list", &Result{Deployments: []DeploymentSummary{}}); err != nil {
+	deploymentJSON, _ := json.Marshal(DeploymentListResult{Deployments: []DeploymentSummary{}})
+	if _, err := DecodeResult("deployment.list", deploymentJSON); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := DecodeRequest([]byte(`{"protocol":1,"request_id":"r1","action":"version.inspect","app":"demo","args":{"version":"v_1","extra":1},"body_kind":"none","body_bytes":0,"body_sha256":"` + hex.EncodeToString(make([]byte, 32)) + `","client_version":"test"}` + "\n")); err == nil {
@@ -183,7 +185,7 @@ func TestHistoryArgsAndResultsStrictRoundTrip(t *testing.T) {
 
 func TestExtendedAppInspectAndDeploymentResultAreTyped(t *testing.T) {
 	created := NewTimestamp(time.Date(2026, 8, 4, 12, 0, 0, 1, time.UTC))
-	result := &Result{AppRecordResult: AppRecordResult{ID: "a_demo", Name: "demo", CreatedAt: created, Creator: "m_owner", Sponsor: "m_owner"}, Current: &AppInspectCurrent{Deployment: "d_1", Version: "v_1"}, Runtime: &AppInspectRuntime{Container: "ctr", Running: true, Port: 18080}, Route: &AppInspectRoute{Host: "demo.box.example"}}
+	result, _ := json.Marshal(AppInspectResult{AppRecordResult: AppRecordResult{ID: "a_demo", Name: "demo", CreatedAt: created, Creator: "m_owner", Sponsor: "m_owner"}, Current: AppInspectCurrent{Deployment: "d_1", Version: "v_1"}, Runtime: AppInspectRuntime{Container: "ctr", Running: true, Port: 18080}, Route: AppInspectRoute{Host: "demo.box.example"}})
 	value, err := DecodeResult("app.inspect", result)
 	if err != nil {
 		t.Fatal(err)
@@ -192,7 +194,8 @@ func TestExtendedAppInspectAndDeploymentResultAreTyped(t *testing.T) {
 	if !ok || inspect.Current.Deployment != "d_1" || inspect.Runtime.Port != 18080 || inspect.Route.Host == "" {
 		t.Fatalf("inspect result = %#v", value)
 	}
-	value, err = DecodeResult("operation.inspect", &Result{Operation: "op_test", Action: "deploy", DeploymentID: "d_2", VersionID: "v_2"})
+	operationJSON, _ := json.Marshal(OperationInspectResult{Operation: "op_test", Action: "deploy", DeploymentID: "d_2", VersionID: "v_2"})
+	value, err = DecodeResult("operation.inspect", operationJSON)
 	if err != nil {
 		t.Fatal(err)
 	}

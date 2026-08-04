@@ -6,8 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"strconv"
-	"strings"
 
 	"ship/internal/protocol"
 )
@@ -92,24 +90,7 @@ func NextDeploymentID(root, appID string) (string, error) {
 	if _, err := validateID(appID, "a_"); err != nil {
 		return "", err
 	}
-	entries, err := os.ReadDir(filepath.Join(root, "apps", appID, "deployments"))
-	if os.IsNotExist(err) {
-		return "d_1", nil
-	}
-	if err != nil {
-		return "", err
-	}
-	var max int64
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") || !deploymentIDPattern.MatchString(strings.TrimSuffix(e.Name(), ".json")) {
-			continue
-		}
-		n, _ := strconv.ParseInt(strings.TrimPrefix(strings.TrimSuffix(e.Name(), ".json"), "d_"), 10, 64)
-		if n > max {
-			max = n
-		}
-	}
-	return "d_" + strconv.FormatInt(max+1, 10), nil
+	return nextNumericID(filepath.Join(root, "apps", appID, "deployments"), "d_", deploymentIDPattern)
 }
 
 // WriteCurrent atomically selects the committed Deployment for an App.

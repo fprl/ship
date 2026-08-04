@@ -3,13 +3,6 @@ set -euo pipefail
 
 source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 
-readonly BOOT_BARRIER_UNIT="/etc/systemd/system/ship-boot-barrier.service"
-readonly ROUTES_UNIT="/etc/systemd/system/ship-routes.service"
-readonly RECONCILE_UNIT="/etc/systemd/system/ship-reconcile.service"
-readonly RECONCILE_TIMER="/etc/systemd/system/ship-reconcile.timer"
-readonly PODMAN_RESTART_DROPIN="/etc/systemd/system/podman-restart.service.d/99-ship-boot-barrier.conf"
-readonly CADDY_BOOT_DROPIN="/etc/systemd/system/caddy.service.d/98-ship-boot-barrier.conf"
-
 V1_DIGEST=""
 V2_DIGEST=""
 V3_DIGEST=""
@@ -42,22 +35,6 @@ build_phase() {
 }
 
 pre_clean_slice2() {
-  if ! ssh_proof_script <<'EOF'
-set -euo pipefail
-systemctl disable --now ship-reconcile.timer ship-routes.service ship-boot-barrier.service >/dev/null 2>&1 || true
-rm -f -- \
-  /etc/systemd/system/ship-boot-barrier.service \
-  /etc/systemd/system/ship-routes.service \
-  /etc/systemd/system/ship-reconcile.service \
-  /etc/systemd/system/ship-reconcile.timer \
-  /etc/systemd/system/podman-restart.service.d/99-ship-boot-barrier.conf \
-  /etc/systemd/system/caddy.service.d/98-ship-boot-barrier.conf
-systemctl daemon-reload
-EOF
-  then
-    failure "PRE_CLEAN_RECONCILE_FAILED: unable to disable and remove Ship reconcile units"
-    return 1
-  fi
   if ! pre_clean; then
     return 1
   fi

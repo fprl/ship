@@ -116,29 +116,6 @@ type AppInspectResult struct {
 	Route   AppInspectRoute   `json:"route"`
 }
 
-// Result is the response result for the current slice. The legacy fields are
-// retained only so older walking-skeleton response fixtures remain readable.
-type Result struct {
-	AppRecordResult
-	Action       string              `json:"action,omitempty"`
-	Status       string              `json:"status,omitempty"`
-	Operation    string              `json:"operation,omitempty"`
-	Missing      []string            `json:"missing,omitempty"`
-	Active       bool                `json:"active,omitempty"`
-	Stage        string              `json:"stage,omitempty"`
-	Success      *bool               `json:"success,omitempty"`
-	Error        *Error              `json:"error,omitempty"`
-	VersionID    string              `json:"version_id,omitempty"`
-	ImageDigest  string              `json:"image_digest,omitempty"`
-	DeploymentID string              `json:"deployment_id,omitempty"`
-	Current      *AppInspectCurrent  `json:"current,omitempty"`
-	Runtime      *AppInspectRuntime  `json:"runtime,omitempty"`
-	Route        *AppInspectRoute    `json:"route,omitempty"`
-	Versions     []VersionSummary    `json:"versions,omitempty"`
-	Version      *VersionProjection  `json:"version,omitempty"`
-	Deployments  []DeploymentSummary `json:"deployments,omitempty"`
-}
-
 type VersionSummary struct {
 	ID          string    `json:"id"`
 	CreatedAt   Timestamp `json:"created_at"`
@@ -245,11 +222,11 @@ func (e *Error) Error() string {
 }
 
 type Response struct {
-	Protocol  int     `json:"protocol"`
-	RequestID string  `json:"request_id"`
-	OK        bool    `json:"ok"`
-	Result    *Result `json:"result,omitempty"`
-	Error     *Error  `json:"error,omitempty"`
+	Protocol  int             `json:"protocol"`
+	RequestID string          `json:"request_id"`
+	OK        bool            `json:"ok"`
+	Result    json.RawMessage `json:"result,omitempty"`
+	Error     *Error          `json:"error,omitempty"`
 }
 
 func NewNotImplemented(requestID, action string) Response {
@@ -260,66 +237,86 @@ func NewNotImplemented(requestID, action string) Response {
 }
 
 func NewAppResult(requestID string, app AppRecordResult) Response {
-	return Response{Protocol: Version, RequestID: requestID, OK: true, Result: &Result{AppRecordResult: app}}
+	return NewResult(requestID, app)
 }
 
-func DecodeResult(action string, result *Result) (any, error) {
-	if result == nil {
+func NewResult(requestID string, result any) Response {
+	data, err := json.Marshal(result)
+	if err != nil {
+		return Response{Protocol: Version, RequestID: requestID, Error: &Error{Code: CodeProtocolViolation, Message: "could not encode result"}}
+	}
+	return Response{Protocol: Version, RequestID: requestID, OK: true, Result: data}
+}
+
+func DecodeResult(action string, result json.RawMessage) (any, error) {
+	if len(result) == 0 {
 		return nil, errors.New("missing result")
 	}
+	decode := func(dst any) error { return decodeStrict(result, dst) }
 	switch action {
 	case "app.create":
-		if result.ID == "" || result.Name == "" || result.Creator == "" || result.Sponsor == "" || result.CreatedAt.IsZero() {
+		var value AppRecordResult
+		if err := decode(&value); err != nil || value.ID == "" || value.Name == "" || value.Creator == "" || value.Sponsor == "" || value.CreatedAt.IsZero() {
 			return nil, errors.New("invalid App result")
 		}
-		return result.AppRecordResult, nil
+		return value, nil
 	case "app.inspect":
-		if result.ID == "" || result.Name == "" || result.Creator == "" || result.Sponsor == "" || result.CreatedAt.IsZero() || result.Current == nil || result.Runtime == nil || result.Route == nil {
+		var value AppInspectResult
+		if err := decode(&value); err != nil || value.ID == "" || value.Name == "" || value.Creator == "" || value.Sponsor == "" || value.CreatedAt.IsZero() {
 			return nil, errors.New("invalid app.inspect result")
 		}
-		return AppInspectResult{AppRecordResult: result.AppRecordResult, Current: *result.Current, Runtime: *result.Runtime, Route: *result.Route}, nil
+		return value, nil
 	case "source.negotiate":
-		return SourceNegotiateResult{Missing: result.Missing}, nil
+		var value SourceNegotiateResult
+		if err := decode(&value); err != nil {
+			return nil, errors.New("invalid source.negotiate result")
+		}
+		return value, nil
 	case "version.create":
-		if result.Operation == "" {
+		var value VersionCreateResult
+		if err := decode(&value); err != nil || value.Operation == "" {
 			return nil, errors.New("invalid version.create result")
 		}
-		return VersionCreateResult{Operation: result.Operation}, nil
+		return value, nil
 	case "operation.inspect":
-		if result.Operation == "" || result.Action == "" {
+		var value OperationInspectResult
+		if err := decode(&value); err != nil || value.Operation == "" || value.Action == "" {
 			return nil, errors.New("invalid operation.inspect result")
 		}
-		return OperationInspectResult{Operation: result.Operation, Action: result.Action, Active: result.Active, Stage: result.Stage, Success: result.Success, Error: result.Error, VersionID: result.VersionID, DeploymentID: result.DeploymentID, ImageDigest: result.ImageDigest}, nil
+		return value, nil
 	case "deploy":
-		if result.Operation == "" {
+		var value DeployResult
+		if err := decode(&value); err != nil || value.Operation == "" {
 			return nil, errors.New("invalid deploy result")
 		}
-		return DeployResult{Operation: result.Operation}, nil
+		return value, nil
 	case "rollback":
-		if result.Operation == "" {
+		var value RollbackResult
+		if err := decode(&value); err != nil || value.Operation == "" {
 			return nil, errors.New("invalid rollback result")
 		}
-		return RollbackResult{Operation: result.Operation}, nil
+		return value, nil
 	case "version.list":
-		return VersionListResult{Versions: result.Versions}, nil
+		var value VersionListResult
+		if err := decode(&value); err != nil {
+			return nil, errors.New("invalid version.list result")
+		}
+		return value, nil
 	case "version.inspect":
-		if result.Version == nil || result.Version.ID == "" || result.Version.App == "" || result.Version.CreatedAt.IsZero() {
+		var value VersionInspectResult
+		if err := decode(&value); err != nil || value.Version.ID == "" || value.Version.App == "" || value.Version.CreatedAt.IsZero() {
 			return nil, errors.New("invalid version.inspect result")
 		}
-		return VersionInspectResult{Version: *result.Version}, nil
+		return value, nil
 	case "deployment.list":
-		return DeploymentListResult{Deployments: result.Deployments}, nil
+		var value DeploymentListResult
+		if err := decode(&value); err != nil {
+			return nil, errors.New("invalid deployment.list result")
+		}
+		return value, nil
 	default:
 		return nil, errors.New("unsupported action result")
 	}
-}
-
-func (r Response) MarshalJSON() ([]byte, error) {
-	type alias Response
-	if r.Protocol != Version || r.RequestID == "" || (r.OK && r.Error != nil) || (!r.OK && r.Error == nil) || (r.OK && r.Result == nil) || (!r.OK && r.Result != nil) {
-		return nil, errors.New("invalid response envelope")
-	}
-	return json.Marshal(alias(r))
 }
 
 // DecodeRequest validates the header, decodes action arguments strictly, and
@@ -435,7 +432,7 @@ func (r *Request) DecodeArgs() error {
 }
 
 func EncodeResponse(w io.Writer, response Response) error {
-	data, err := response.MarshalJSON()
+	data, err := json.Marshal(response)
 	if err != nil {
 		return err
 	}
@@ -451,8 +448,8 @@ func DecodeResponse(data []byte) (Response, error) {
 		return Response{}, err
 	}
 	if response.Protocol != Version || response.RequestID == "" ||
-		(response.OK && response.Result == nil) || (response.OK && response.Error != nil) ||
-		(!response.OK && response.Error == nil) || (!response.OK && response.Result != nil) {
+		(response.OK && len(response.Result) == 0) || (response.OK && response.Error != nil) ||
+		(!response.OK && response.Error == nil) || (!response.OK && len(response.Result) != 0) {
 		return Response{}, errors.New("invalid response envelope")
 	}
 	return response, nil

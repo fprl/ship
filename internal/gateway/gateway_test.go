@@ -29,7 +29,8 @@ func TestAppCreateInspectAndDuplicate(t *testing.T) {
 	}
 	create := request(t, "app.create", "demo", protocol.AppCreateArgs{Name: "demo"})
 	resp := run(t, "m_bootstrap", create)
-	if !resp.OK || resp.Result.ID != "a_demo" {
+	created, _ := protocol.DecodeResult("app.create", resp.Result)
+	if !resp.OK || created.(protocol.AppRecordResult).ID != "a_demo" {
 		t.Fatalf("create response = %#v", resp)
 	}
 	a, err := records.LoadApp(root, "demo")
@@ -37,7 +38,9 @@ func TestAppCreateInspectAndDuplicate(t *testing.T) {
 		t.Fatalf("stored App = %#v, err=%v", a, err)
 	}
 	inspect := run(t, "m_bootstrap", request(t, "app.inspect", "demo", protocol.AppInspectArgs{Name: "demo"}))
-	if !inspect.OK || inspect.Result.ID != a.ID || !inspect.Result.CreatedAt.Equal(a.CreatedAt.Time) {
+	inspected, _ := protocol.DecodeResult("app.inspect", inspect.Result)
+	appInspect := inspected.(protocol.AppInspectResult)
+	if !inspect.OK || appInspect.ID != a.ID || !appInspect.CreatedAt.Equal(a.CreatedAt.Time) {
 		t.Fatalf("inspect response = %#v, stored=%#v", inspect, a)
 	}
 	duplicate := run(t, "m_bootstrap", create)
@@ -211,7 +214,8 @@ func TestSourceNegotiateBatchesAgainstBareStore(t *testing.T) {
 	presentID := strings.TrimSpace(string(present))
 	missingID := strings.Repeat("a", 40)
 	resp := run(t, "m_bootstrap", request(t, "source.negotiate", "demo", protocol.SourceNegotiateArgs{Objects: []string{presentID, missingID, presentID}}))
-	if !resp.OK || len(resp.Result.Missing) != 1 || resp.Result.Missing[0] != missingID {
+	value, _ := protocol.DecodeResult("source.negotiate", resp.Result)
+	if !resp.OK || len(value.(protocol.SourceNegotiateResult).Missing) != 1 || value.(protocol.SourceNegotiateResult).Missing[0] != missingID {
 		t.Fatalf("negotiate response = %#v", resp)
 	}
 	info, err := os.Stat(store)
@@ -252,7 +256,8 @@ func TestVersionCreatePersistsRequestBeforeLaunchAndStagesExactBody(t *testing.T
 		return nil
 	}
 	resp := run(t, "m_bootstrap", bodyRequest(t, "version.create", "demo", protocol.VersionCreateArgs{Tree: strings.Repeat("b", 40)}, body))
-	if !resp.OK || resp.Result.Operation != launched {
+	value, _ := protocol.DecodeResult("version.create", resp.Result)
+	if !resp.OK || value.(protocol.VersionCreateResult).Operation != launched {
 		t.Fatalf("version.create response = %#v", resp)
 	}
 	got, err := os.ReadFile(filepath.Join(root, "operations", launched, "staging.pack"))
@@ -310,7 +315,8 @@ func TestRollbackPersistsRequestBeforeLaunchingOperation(t *testing.T) {
 		return nil
 	}
 	resp := run(t, "m_bootstrap", request(t, "rollback", "demo", protocol.RollbackArgs{}))
-	if !resp.OK || resp.Result.Operation != launched {
+	value, _ := protocol.DecodeResult("rollback", resp.Result)
+	if !resp.OK || value.(protocol.RollbackResult).Operation != launched {
 		t.Fatalf("rollback response = %#v", resp)
 	}
 }
@@ -333,7 +339,9 @@ func TestOperationInspectActiveTerminalAndUnknown(t *testing.T) {
 		t.Fatalf("create response = %#v", active)
 	}
 	inspected := run(t, "m_bootstrap", request(t, "operation.inspect", "", protocol.OperationInspectArgs{Operation: operation}))
-	if !inspected.OK || !inspected.Result.Active || inspected.Result.Action != "version.create" {
+	value, _ := protocol.DecodeResult("operation.inspect", inspected.Result)
+	activeResult := value.(protocol.OperationInspectResult)
+	if !inspected.OK || !activeResult.Active || activeResult.Action != "version.create" {
 		t.Fatalf("active inspect = %#v", inspected)
 	}
 	now := time.Now().UTC()
@@ -341,7 +349,9 @@ func TestOperationInspectActiveTerminalAndUnknown(t *testing.T) {
 		t.Fatal(err)
 	}
 	terminal := run(t, "m_bootstrap", request(t, "operation.inspect", "", protocol.OperationInspectArgs{Operation: operation}))
-	if !terminal.OK || terminal.Result.Active || terminal.Result.Stage != "build" || terminal.Result.Success == nil || *terminal.Result.Success {
+	value, _ = protocol.DecodeResult("operation.inspect", terminal.Result)
+	terminalResult := value.(protocol.OperationInspectResult)
+	if !terminal.OK || terminalResult.Active || terminalResult.Stage != "build" || terminalResult.Success == nil || *terminalResult.Success {
 		t.Fatalf("terminal inspect = %#v", terminal)
 	}
 	unknown := run(t, "m_bootstrap", request(t, "operation.inspect", "", protocol.OperationInspectArgs{Operation: "op_aaaaaaaa"}))

@@ -193,20 +193,8 @@ func commandInfo(c *CLI, command string) (string, string, any, bool) {
 		return "app.create", c.App.Create.Name, protocol.AppCreateArgs{Name: c.App.Create.Name}, c.App.Create.JSON
 	case strings.HasPrefix(command, "app inspect"):
 		return "app.inspect", c.App.Inspect.Name, protocol.AppInspectArgs{Name: c.App.Inspect.Name}, c.App.Inspect.JSON
-	case strings.HasPrefix(command, "version create"):
-		return "version.create", "", protocol.VersionCreateArgs{Message: c.Version.Create.Message}, c.Version.Create.JSON
-	case strings.HasPrefix(command, "deploy"):
-		return "deploy", "", protocol.DeployArgs{Version: c.Deploy.Version}, c.Deploy.JSON
-	case strings.HasPrefix(command, "rollback"):
-		return "rollback", "", protocol.RollbackArgs{}, c.Rollback.JSON
 	case strings.HasPrefix(command, "operation inspect"):
 		return "operation.inspect", "", protocol.OperationInspectArgs{Operation: c.Operation.Inspect.Operation}, c.Operation.Inspect.JSON
-	case strings.HasPrefix(command, "version list"):
-		return "version.list", "", protocol.VersionListArgs{}, c.Version.List.JSON
-	case strings.HasPrefix(command, "version inspect"):
-		return "version.inspect", "", protocol.VersionInspectArgs{Version: c.Version.Inspect.Version}, c.Version.Inspect.JSON
-	case strings.HasPrefix(command, "deployment list"):
-		return "deployment.list", "", protocol.DeploymentListArgs{}, c.Deployment.List.JSON
 	default:
 		return "", "", struct{}{}, false
 	}
@@ -222,7 +210,7 @@ func render(w io.Writer, result client.Result, jsonOutput bool, action string) e
 		_, err := fmt.Fprintf(w, "%s: %s\n", response.Error.Code, response.Error.Message)
 		return err
 	}
-	if response.Result != nil {
+	if len(response.Result) != 0 {
 		if action == "app.create" {
 			value, err := protocol.DecodeResult(action, response.Result)
 			if err != nil {
@@ -258,16 +246,12 @@ func render(w io.Writer, result client.Result, jsonOutput bool, action string) e
 			}
 			return renderDeploymentList(w, value.(protocol.DeploymentListResult))
 		}
-		if response.Result.Action != "" || response.Result.Status != "" {
-			if action == "operation.inspect" {
-				value, err := protocol.DecodeResult(action, response.Result)
-				if err != nil {
-					return err
-				}
-				return renderOperation(w, value.(protocol.OperationInspectResult))
+		if action == "operation.inspect" {
+			value, err := protocol.DecodeResult(action, response.Result)
+			if err != nil {
+				return err
 			}
-			_, err := fmt.Fprintf(w, "%s: %s\n", response.Result.Action, response.Result.Status)
-			return err
+			return renderOperation(w, value.(protocol.OperationInspectResult))
 		}
 	}
 	return fmt.Errorf("invalid typed result")
@@ -323,15 +307,6 @@ func renderOperation(w io.Writer, result protocol.OperationInspectResult) error 
 	}
 	_, err := fmt.Fprintf(w, "operation: %s\nsuccess: false\nstage: %s\nerror: %s\n", result.Operation, result.Stage, cause)
 	return err
-}
-
-func decodeAppResult(action string, result *protocol.Result) (protocol.AppRecordResult, bool) {
-	value, err := protocol.DecodeResult(action, result)
-	if err != nil {
-		return protocol.AppRecordResult{}, false
-	}
-	app, ok := value.(protocol.AppRecordResult)
-	return app, ok
 }
 
 func renderApp(w io.Writer, result protocol.AppRecordResult) error {

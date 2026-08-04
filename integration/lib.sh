@@ -15,7 +15,6 @@ readonly KNOWN_HOSTS_FILE="${SCRIPT_DIR}/ship-proof.known_hosts"
 readonly SHIP_TARGET="${PROOF_SSH_USER}@${PROOF_SERVER_IPV4}"
 readonly SSHD_SHIP_FRAGMENT="/etc/ssh/sshd_config.d/40-ship.conf"
 readonly CADDY_SHIP_CONFIG="/etc/caddy/ship.json"
-readonly CADDY_SHIP_DROPIN="/etc/systemd/system/caddy.service.d/99-ship-proof.conf"
 
 CURRENT_PHASE="refusal-gate"
 DIAGNOSTICS_CAPTURED=0
@@ -231,12 +230,28 @@ EOF
     failure "PRE_CLEAN_FAILED: unable to remove Ship-managed containers"
     return 1
   fi
-  if ! ssh_proof rm -f -- /usr/local/bin/ship /etc/ship/authorized_keys /etc/ship/box.toml "${SSHD_SHIP_FRAGMENT}" "${CADDY_SHIP_CONFIG}" "${CADDY_SHIP_DROPIN}"; then
+  if ! ssh_proof_script <<'EOF'; then
+set -euo pipefail
+systemctl disable --now ship-reconcile.timer ship-reconcile.service ship-routes.service ship-boot-barrier.service >/dev/null 2>&1 || true
+rm -f -- \
+  /etc/systemd/system/ship-boot-barrier.service \
+  /etc/systemd/system/ship-routes.service \
+  /etc/systemd/system/ship-reconcile.service \
+  /etc/systemd/system/ship-reconcile.timer \
+  /etc/systemd/system/podman-restart.service.d/99-ship-boot-barrier.conf \
+  /etc/systemd/system/caddy.service.d/98-ship-boot-barrier.conf \
+  /etc/systemd/system/caddy.service.d/99-ship-proof.conf
+systemctl daemon-reload
+EOF
+    failure "PRE_CLEAN_FAILED: unable to remove Ship-owned proof state"
+    return 1
+  fi
+  if ! ssh_proof rm -f -- /usr/local/bin/ship /etc/ship/authorized_keys /etc/ship/box.toml "${SSHD_SHIP_FRAGMENT}" "${CADDY_SHIP_CONFIG}"; then
     failure "PRE_CLEAN_FAILED: unable to remove Ship-owned proof state"
     return 1
   fi
   if ! ssh_proof_script <<'EOF'; then
-systemctl daemon-reload && systemctl restart caddy.service
+systemctl restart caddy.service
 EOF
     failure "PRE_CLEAN_CADDY_RESTORE_FAILED: unable to restore and restart stock Caddy configuration"
     return 1

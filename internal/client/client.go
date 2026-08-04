@@ -211,16 +211,11 @@ func DoBody(ctx context.Context, cfg Config, req protocol.Request, body []byte) 
 	if err != nil {
 		return Result{}, &ConnectionError{Message: err.Error()}
 	}
-	response, err := decodeResponse(line)
+	response, err := protocol.DecodeResponse(line)
 	if err != nil {
 		return Result{}, &ConnectionError{Message: "invalid gateway response: " + err.Error()}
 	}
 	result := Result{Response: response, Raw: append([]byte(nil), line...)}
-	if response.OK && (req.Action == "version.list" || req.Action == "version.inspect" || req.Action == "deployment.list") {
-		if _, err := protocol.DecodeResult(req.Action, response.Result); err != nil {
-			return Result{}, &ConnectionError{Message: "invalid gateway result: " + err.Error()}
-		}
-	}
 	if !response.OK {
 		return result, &EnvelopeError{Response: response}
 	}
@@ -229,11 +224,7 @@ func DoBody(ctx context.Context, cfg Config, req protocol.Request, body []byte) 
 
 // RunHistory sends one synchronous history read using the app in app.toml.
 func RunHistory(cfg Config, repoRoot, action, version string) (Result, string, error) {
-	manifestData, err := os.ReadFile(filepath.Join(repoRoot, "app.toml"))
-	if err != nil {
-		return Result{}, "", &ManifestError{Path: "app.toml", Cause: fmt.Errorf("read: %w", err)}
-	}
-	appManifest, err := manifest.ParseAppManifest(manifestData)
+	app, err := appNameFromManifest(repoRoot)
 	if err != nil {
 		return Result{}, "", &ManifestError{Path: "app.toml", Cause: err}
 	}
@@ -248,12 +239,24 @@ func RunHistory(cfg Config, repoRoot, action, version string) (Result, string, e
 	default:
 		return Result{}, "", fmt.Errorf("unsupported history action %q", action)
 	}
-	req, err := NewRequest(action, appManifest.App, args)
+	req, err := NewRequest(action, app, args)
 	if err != nil {
 		return Result{}, "", err
 	}
 	result, err := Do(context.Background(), cfg, req)
-	return result, appManifest.App, err
+	return result, app, err
+}
+
+func appNameFromManifest(repoRoot string) (string, error) {
+	data, err := os.ReadFile(filepath.Join(repoRoot, "app.toml"))
+	if err != nil {
+		return "", fmt.Errorf("read: %w", err)
+	}
+	app, err := manifest.ParseAppManifest(data)
+	if err != nil {
+		return "", err
+	}
+	return app.App, nil
 }
 
 var pollInterval = 2 * time.Second
@@ -267,12 +270,7 @@ func RunVersionCreate(cfg Config, repoRoot, message string, jsonOut bool, out, e
 }
 
 func runVersionCreate(cfg Config, repoRoot, message string, jsonOut, showProgress bool, out, errOut io.Writer) (string, error) {
-	manifestPath := filepath.Join(repoRoot, "app.toml")
-	manifestData, err := os.ReadFile(manifestPath)
-	if err != nil {
-		return "", &ManifestError{Path: "app.toml", Cause: fmt.Errorf("read: %w", err)}
-	}
-	appManifest, err := manifest.ParseAppManifest(manifestData)
+	app, err := appNameFromManifest(repoRoot)
 	if err != nil {
 		return "", &ManifestError{Path: "app.toml", Cause: err}
 	}
@@ -283,7 +281,7 @@ func runVersionCreate(cfg Config, repoRoot, message string, jsonOut, showProgres
 	}
 	defer func() { _ = ctx.Close() }()
 
-	negotiate, err := NewRequest("source.negotiate", appManifest.App, protocol.SourceNegotiateArgs{Tree: ctx.TreeID, Objects: ctx.ObjectIDs})
+	negotiate, err := NewRequest("source.negotiate", app, protocol.SourceNegotiateArgs{Tree: ctx.TreeID, Objects: ctx.ObjectIDs})
 	if err != nil {
 		return "", err
 	}
@@ -300,7 +298,7 @@ func runVersionCreate(cfg Config, repoRoot, message string, jsonOut, showProgres
 	if err != nil {
 		return "", err
 	}
-	create, err := NewBodyRequest("version.create", appManifest.App, protocol.VersionCreateArgs{Tree: ctx.TreeID, Message: message}, "git-pack", pack)
+	create, err := NewBodyRequest("version.create", app, protocol.VersionCreateArgs{Tree: ctx.TreeID, Message: message}, "git-pack", pack)
 	if err != nil {
 		return "", err
 	}
@@ -314,75 +312,21 @@ func runVersionCreate(cfg Config, repoRoot, message string, jsonOut, showProgres
 	}
 	operation := value.(protocol.VersionCreateResult).Operation
 
-	deadline := time.Now().Add(versionCreateDeadline)
-	pollContext, cancel := context.WithDeadline(context.Background(), deadline)
-	defer cancel()
-	var lastStage string
-	for {
-		inspect, inspectErr := operationInspect(pollContext, cfg, appManifest.App, operation)
-		if inspectErr != nil {
-			return "", renderCommandError(inspectErr, inspect, jsonOut, out, errOut)
+	versionID, pollErr := pollOperation(cfg, app, operation, versionCreateDeadline, showProgress, jsonOut, func(status protocol.OperationInspectResult) (string, error) {
+		if !jsonOut {
+			_, err := fmt.Fprintf(out, "version: %s\nimage: %s\n", status.VersionID, status.ImageDigest)
+			return status.VersionID, err
 		}
-		value, err := protocol.DecodeResult("operation.inspect", inspect.Response.Result)
-		if err != nil {
-			return "", err
-		}
-		status := value.(protocol.OperationInspectResult)
-		if showProgress && status.Stage != "" && status.Stage != lastStage {
-			if _, err := fmt.Fprintf(out, "%s\n", status.Stage); err != nil {
-				return "", err
-			}
-			lastStage = status.Stage
-		}
-		if !status.Active {
-			if jsonOut {
-				if _, err := fmt.Fprintf(out, "%s\n", inspect.Raw); err != nil {
-					return "", err
-				}
-				if status.Success == nil || !*status.Success {
-					cause := "operation failed"
-					if status.Error != nil {
-						cause = status.Error.Error()
-					}
-					return "", &AlreadyRenderedError{Cause: &OperationError{Stage: status.Stage, Cause: cause}}
-				}
-				return status.VersionID, nil
-			} else if status.Success != nil && *status.Success {
-				if _, err := fmt.Fprintf(out, "version: %s\nimage: %s\n", status.VersionID, status.ImageDigest); err != nil {
-					return "", err
-				}
-			} else {
-				cause := "operation failed"
-				if status.Error != nil {
-					cause = status.Error.Error()
-				}
-				if _, err := fmt.Fprintf(errOut, "%s\n", formatOperationFailure(status.Stage, status.Error, cause)); err != nil {
-					return "", err
-				}
-				return "", &AlreadyRenderedError{Cause: &OperationError{Stage: status.Stage, Cause: cause}}
-			}
-			return status.VersionID, nil
-		}
-		if time.Now().After(deadline) {
-			return "", fmt.Errorf("operation %s timed out", operation)
-		}
-		wait := pollInterval
-		if remaining := time.Until(deadline); remaining < wait {
-			wait = remaining
-		}
-		time.Sleep(wait)
-	}
+		return status.VersionID, nil
+	}, out, errOut)
+	return versionID, pollErr
 }
 
 // RunDeploy creates a Version first when version is empty, then submits and
 // polls the deploy operation. JSON mode emits only the terminal deploy line
 // on the successful no-argument path.
 func RunDeploy(cfg Config, repoRoot, version, message string, jsonOut bool, out, errOut io.Writer) error {
-	manifestData, err := os.ReadFile(filepath.Join(repoRoot, "app.toml"))
-	if err != nil {
-		return &ManifestError{Path: "app.toml", Cause: fmt.Errorf("read: %w", err)}
-	}
-	appManifest, err := manifest.ParseAppManifest(manifestData)
+	app, err := appNameFromManifest(repoRoot)
 	if err != nil {
 		return &ManifestError{Path: "app.toml", Cause: err}
 	}
@@ -396,21 +340,17 @@ func RunDeploy(cfg Config, repoRoot, version, message string, jsonOut bool, out,
 			return err
 		}
 	}
-	return runDeployment(cfg, appManifest.App, "deploy", protocol.DeployArgs{Version: version}, jsonOut, out, errOut)
+	return runDeployment(cfg, app, "deploy", protocol.DeployArgs{Version: version}, jsonOut, out, errOut)
 }
 
 // RunRollback submits a rollback for the App in app.toml and polls its long
 // operation to completion.
 func RunRollback(cfg Config, repoRoot string, jsonOut bool, out, errOut io.Writer) error {
-	manifestData, err := os.ReadFile(filepath.Join(repoRoot, "app.toml"))
-	if err != nil {
-		return &ManifestError{Path: "app.toml", Cause: fmt.Errorf("read: %w", err)}
-	}
-	appManifest, err := manifest.ParseAppManifest(manifestData)
+	app, err := appNameFromManifest(repoRoot)
 	if err != nil {
 		return &ManifestError{Path: "app.toml", Cause: err}
 	}
-	return runDeployment(cfg, appManifest.App, "rollback", protocol.RollbackArgs{}, jsonOut, out, errOut)
+	return runDeployment(cfg, app, "rollback", protocol.RollbackArgs{}, jsonOut, out, errOut)
 }
 
 func runDeployment(cfg Config, app, action string, args any, jsonOut bool, out, errOut io.Writer) error {
@@ -435,63 +375,69 @@ func runDeployment(cfg Config, app, action string, args any, jsonOut bool, out, 
 	default:
 		return fmt.Errorf("invalid %s result", action)
 	}
-	return pollOperation(cfg, app, operation, jsonOut, out, errOut)
+	_, pollErr := pollOperation(cfg, app, operation, deployDeadline, !jsonOut, jsonOut, func(status protocol.OperationInspectResult) (string, error) {
+		if jsonOut {
+			return "", nil
+		}
+		_, err := fmt.Fprintf(out, "deployment: %s\nversion: %s\nimage: %s\n", status.DeploymentID, status.VersionID, status.ImageDigest)
+		return "", err
+	}, out, errOut)
+	return pollErr
 }
 
-func pollOperation(cfg Config, app, operation string, jsonOut bool, out, errOut io.Writer) error {
-	deadline := time.Now().Add(deployDeadline)
+func pollOperation(cfg Config, app, operation string, timeout time.Duration, showProgress, jsonOut bool, onSuccess func(protocol.OperationInspectResult) (string, error), out, errOut io.Writer) (string, error) {
+	deadline := time.Now().Add(timeout)
 	ctx, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
 	var lastStage string
 	for {
 		inspect, err := operationInspect(ctx, cfg, app, operation)
 		if err != nil {
-			return renderCommandError(err, inspect, jsonOut, out, errOut)
+			return "", renderCommandError(err, inspect, jsonOut, out, errOut)
 		}
 		value, err := protocol.DecodeResult("operation.inspect", inspect.Response.Result)
 		if err != nil {
-			return err
+			return "", err
 		}
 		status := value.(protocol.OperationInspectResult)
-		if !jsonOut && status.Stage != "" && status.Stage != lastStage {
+		if showProgress && status.Stage != "" && status.Stage != lastStage {
 			if _, err := fmt.Fprintf(out, "%s\n", status.Stage); err != nil {
-				return err
+				return "", err
 			}
 			lastStage = status.Stage
 		}
 		if !status.Active {
 			if jsonOut {
 				if _, err := fmt.Fprintf(out, "%s\n", inspect.Raw); err != nil {
-					return err
+					return "", err
 				}
 				if status.Success == nil || !*status.Success {
 					cause := "operation failed"
 					if status.Error != nil {
 						cause = status.Error.Error()
 					}
-					return &AlreadyRenderedError{Cause: &OperationError{Stage: status.Stage, Cause: cause}}
+					return "", &AlreadyRenderedError{Cause: &OperationError{Stage: status.Stage, Cause: cause}}
 				}
-				return nil
+				return onSuccess(status)
 			}
 			if status.Success != nil && *status.Success {
-				_, err := fmt.Fprintf(out, "deployment: %s\nversion: %s\nimage: %s\n", status.DeploymentID, status.VersionID, status.ImageDigest)
-				return err
+				return onSuccess(status)
 			}
 			cause := "operation failed"
 			if status.Error != nil {
 				cause = status.Error.Error()
 			}
 			if _, err := fmt.Fprintf(errOut, "%s\n", formatOperationFailure(status.Stage, status.Error, cause)); err != nil {
-				return err
+				return "", err
 			}
-			return &AlreadyRenderedError{Cause: &OperationError{Stage: status.Stage, Cause: cause}}
+			return "", &AlreadyRenderedError{Cause: &OperationError{Stage: status.Stage, Cause: cause}}
 		}
 		wait := pollInterval
 		if remaining := time.Until(deadline); remaining < wait {
 			wait = remaining
 		}
 		if wait <= 0 {
-			return fmt.Errorf("operation %s timed out", operation)
+			return "", fmt.Errorf("operation %s timed out", operation)
 		}
 		time.Sleep(wait)
 	}
@@ -577,8 +523,4 @@ func oneLine(data []byte) ([]byte, error) {
 		return nil, errors.New("gateway returned more than one response line")
 	}
 	return line, nil
-}
-
-func decodeResponse(line []byte) (protocol.Response, error) {
-	return protocol.DecodeResponse(line)
 }

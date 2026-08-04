@@ -148,44 +148,14 @@ func CreateVersion(root string, v Version) error {
 	if err := validateVersion(v); err != nil {
 		return err
 	}
-	return publishVersionUnit(filepath.Join(root, "apps", v.App, "versions"), v)
-}
-
-func publishVersionUnit(parent string, v Version) error {
-	if err := ensureDir(parent); err != nil {
-		return err
-	}
-	dest := filepath.Join(parent, v.ID)
-	if _, err := os.Stat(dest); err == nil {
-		return fmt.Errorf("%w: %s", ErrAlreadyExists, dest)
-	} else if !os.IsNotExist(err) {
-		return err
-	}
-	tmp, err := os.MkdirTemp(parent, ".tmp-")
+	data, err := encodeRecord(v)
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(tmp)
-	b, err := encodeRecord(v)
-	if err != nil {
-		return err
-	}
-	if err = writeFileSync(filepath.Join(tmp, "version.json"), b, 0600); err != nil {
-		return err
-	}
-	if err = writeFileSync(filepath.Join(tmp, "image"), []byte(v.ImageDigest+"\n"), 0600); err != nil {
-		return err
-	}
-	if err = syncTree(tmp); err != nil {
-		return err
-	}
-	if err = os.Rename(tmp, dest); err != nil {
-		if os.IsExist(err) {
-			return fmt.Errorf("%w: %s", ErrAlreadyExists, dest)
-		}
-		return err
-	}
-	return syncDir(parent)
+	return publishRecordDir(filepath.Join(root, "apps", v.App, "versions"), v.ID, map[string][]byte{
+		"version.json": data,
+		"image":        []byte(v.ImageDigest + "\n"),
+	})
 }
 
 func LoadVersion(root, appID, versionID string) (Version, error) {
@@ -214,23 +184,31 @@ func NextVersionID(root, appID string) (string, error) {
 	if _, err := validateID(appID, "a_"); err != nil {
 		return "", err
 	}
-	entries, err := os.ReadDir(filepath.Join(root, "apps", appID, "versions"))
+	return nextNumericID(filepath.Join(root, "apps", appID, "versions"), "v_", versionIDPattern)
+}
+
+func nextNumericID(dir, prefix string, pattern *regexp.Regexp) (string, error) {
+	entries, err := os.ReadDir(dir)
 	if os.IsNotExist(err) {
-		return "v_1", nil
+		return prefix + "1", nil
 	}
 	if err != nil {
 		return "", err
 	}
 	max := int64(0)
-	for _, e := range entries {
-		if e.IsDir() && versionIDPattern.MatchString(e.Name()) {
-			n, _ := strconv.ParseInt(strings.TrimPrefix(e.Name(), "v_"), 10, 64)
+	for _, entry := range entries {
+		name := entry.Name()
+		if !entry.IsDir() {
+			name = strings.TrimSuffix(name, ".json")
+		}
+		if pattern.MatchString(name) {
+			n, _ := strconv.ParseInt(strings.TrimPrefix(name, prefix), 10, 64)
 			if n > max {
 				max = n
 			}
 		}
 	}
-	return "v_" + strconv.FormatInt(max+1, 10), nil
+	return prefix + strconv.FormatInt(max+1, 10), nil
 }
 
 type OperationRequest struct {
@@ -317,7 +295,11 @@ func CreateOperationRequest(root string, r OperationRequest) error {
 	if err := validateOperationRequest(r); err != nil {
 		return err
 	}
-	return publishRecordDir(filepath.Join(root, "operations"), r.ID, "request.json", r)
+	data, err := encodeRecord(r)
+	if err != nil {
+		return err
+	}
+	return publishRecordDir(filepath.Join(root, "operations"), r.ID, map[string][]byte{"request.json": data})
 }
 func WriteOperationResult(root string, r OperationResult) error {
 	if err := validateOperationResult(r); err != nil {

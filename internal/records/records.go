@@ -280,7 +280,11 @@ func CreateApp(root string, a App) error {
 		return err
 	}
 	return WithAppLock(root, a.ID, func() error {
-		return publishRecordDir(filepath.Join(root, "apps"), a.ID, "app.json", a)
+		data, err := encodeRecord(a)
+		if err != nil {
+			return err
+		}
+		return publishRecordDir(filepath.Join(root, "apps"), a.ID, map[string][]byte{"app.json": data})
 	})
 }
 
@@ -288,10 +292,14 @@ func CreateMember(root string, m Member) error {
 	if err := validateMember(m); err != nil {
 		return err
 	}
-	return publishRecordDir(filepath.Join(root, "members"), m.ID, "member.json", m)
+	data, err := encodeRecord(m)
+	if err != nil {
+		return err
+	}
+	return publishRecordDir(filepath.Join(root, "members"), m.ID, map[string][]byte{"member.json": data})
 }
 
-func publishRecordDir(parent, name, file string, value any) error {
+func publishRecordDir(parent, name string, files map[string][]byte) error {
 	if err := ensureDir(parent); err != nil {
 		return err
 	}
@@ -309,12 +317,10 @@ func publishRecordDir(parent, name, file string, value any) error {
 		return err
 	}
 	defer os.RemoveAll(tmp)
-	data, err := encodeRecord(value)
-	if err != nil {
-		return err
-	}
-	if err := writeFileSync(filepath.Join(tmp, file), data, 0600); err != nil {
-		return err
+	for file, data := range files {
+		if err := writeFileSync(filepath.Join(tmp, file), data, 0600); err != nil {
+			return err
+		}
 	}
 	if err := syncTree(tmp); err != nil {
 		return err
