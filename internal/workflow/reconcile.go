@@ -119,9 +119,7 @@ func reconcileApp(root string, app records.App, box manifest.BoxConfig) {
 			logReconcileDegraded(app.ID, "current execution is unhealthy", readinessErr)
 		}
 	}
-	if retentionErr := EnforceRetention(root, app, box, current); retentionErr != nil {
-		logReconcileDegraded(app.ID, "retention is incomplete", retentionErr)
-	}
+	// Reconcile repairs projections only; deploy step 9 exclusively performs retention.
 }
 
 func reconcileWarmParent(root, appID string, current records.Deployment, parentsFor time.Duration) string {

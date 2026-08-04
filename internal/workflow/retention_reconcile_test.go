@@ -232,6 +232,44 @@ func TestReconcilePresentCurrentImageRemovesDeadContainerAndRecreates(t *testing
 	}
 }
 
+func TestReconcileNeverRemovesImagesOrVersions(t *testing.T) {
+	root, v, _ := deployFixture(t, true)
+	testVersion(t, root, "v_1", "sha256:"+strings.Repeat("1", 64))
+	testVersion(t, root, "v_3", "sha256:"+strings.Repeat("3", 64))
+	writeBoxConfig(t, "domain = \"box.example\"\n[retention]\nversions = 1\nparents_for = \"1h\"\n")
+	old := saveWorkflowHooks()
+	t.Cleanup(func() { restoreWorkflowHooks(old) })
+	FindManaged = func(string) ([]shipruntime.ManagedContainer, error) {
+		return []shipruntime.ManagedContainer{managedFor(v, "current")}, nil
+	}
+	ImageExists = func(string) bool { return true }
+	ObservedPort = func(string, int) (int, error) { return 18080, nil }
+	ReadinessGate = func(records.Version, string, int) error { return nil }
+	CompileProjection = func([]edge.AppInput) ([]byte, error) { return []byte(`{"ok":true}`), nil }
+	ActivateProjection = func(string, []byte) error { return nil }
+	rmiCalls := 0
+	oldPodman := PodmanRun
+	t.Cleanup(func() { PodmanRun = oldPodman })
+	PodmanRun = func(_ context.Context, args ...string) ([]byte, error) {
+		if len(args) > 0 && args[0] == "rmi" {
+			rmiCalls++
+		}
+		return nil, nil
+	}
+
+	if err := RunReconcile(root); err != nil {
+		t.Fatal(err)
+	}
+	if rmiCalls != 0 {
+		t.Fatalf("reconcile made %d rmi calls", rmiCalls)
+	}
+	for _, id := range []string{"v_1", "v_2", "v_3"} {
+		if _, err := os.Stat(filepath.Join(root, "apps", "a_shop", "versions", id)); err != nil {
+			t.Fatalf("reconcile removed Version %s: %v", id, err)
+		}
+	}
+}
+
 func TestReconcileSkipsEdgeWhenCaddySocketIsAbsent(t *testing.T) {
 	root, v, _ := deployFixture(t, true)
 	socket := "/tmp/ship-reconcile-missing-caddy.sock"
