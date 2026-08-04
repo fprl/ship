@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -42,6 +43,55 @@ func TestAppCreateInspectAndDuplicate(t *testing.T) {
 	duplicate := run(t, "m_bootstrap", create)
 	if duplicate.OK || duplicate.Error.Code != protocol.CodeAlreadyExists {
 		t.Fatalf("duplicate response = %#v", duplicate)
+	}
+}
+
+func TestHistoryReadsExposeTypedProjectionsAndParentChains(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("SHIP_STORAGE_ROOT", root)
+	if err := records.CreateMember(root, owner("m_bootstrap", "bootstrap")); err != nil {
+		t.Fatal(err)
+	}
+	if err := records.CreateApp(root, records.App{Schema: 1, ID: "a_demo", Name: "demo", CreatedAt: protocol.NewTimestamp(fixedTime()), Creator: "m_bootstrap", Sponsor: "m_bootstrap"}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 3; i++ {
+		v := records.Version{Schema: 1, ID: fmt.Sprintf("v_%d", i), App: "a_demo", CreatedAt: protocol.NewTimestamp(fixedTime().Add(time.Duration(i) * time.Second)), Actor: "m_bootstrap", Sponsor: "m_bootstrap", SourceTree: strings.Repeat("a", 40), ClientVersion: "test", ImageDigest: "sha256:" + strings.Repeat(fmt.Sprintf("%x", i), 64), Process: records.Process{Name: "web", CommandForm: "none", Port: 8080}, Routes: []records.Route{{Name: "default", Host: "demo.example", Path: "/", Process: "web"}}, Vars: map[string]string{}}
+		v.SpecDigest, _ = records.VersionSpecDigest(v)
+		if err := records.CreateVersion(root, v); err != nil {
+			t.Fatal(err)
+		}
+		d := records.Deployment{Schema: 1, ID: fmt.Sprintf("d_%d", i), App: "a_demo", Version: v.ID, Parent: func() string {
+			if i == 1 {
+				return ""
+			}
+			return fmt.Sprintf("d_%d", i-1)
+		}(), Actor: "m_bootstrap", Sponsor: "m_bootstrap", CreatedAt: v.CreatedAt, Reason: "deploy", TriggerOperationID: fmt.Sprintf("op_%s", strings.Repeat("a", i))}
+		if err := records.CreateDeployment(root, d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := records.WriteCurrent(root, "a_demo", "d_3"); err != nil {
+		t.Fatal(err)
+	}
+	list := run(t, "m_bootstrap", request(t, "version.list", "demo", protocol.VersionListArgs{}))
+	value, err := protocol.DecodeResult("version.list", list.Result)
+	if err != nil || len(value.(protocol.VersionListResult).Versions) != 3 {
+		t.Fatalf("version list = %#v, %v", list, err)
+	}
+	inspect := run(t, "m_bootstrap", request(t, "version.inspect", "demo", protocol.VersionInspectArgs{Version: "v_2"}))
+	value, err = protocol.DecodeResult("version.inspect", inspect.Result)
+	if err != nil || value.(protocol.VersionInspectResult).Version.Process.Name != "web" {
+		t.Fatalf("version inspect = %#v, %v", inspect, err)
+	}
+	deployments := run(t, "m_bootstrap", request(t, "deployment.list", "demo", protocol.DeploymentListArgs{}))
+	value, err = protocol.DecodeResult("deployment.list", deployments.Result)
+	if err != nil || value.(protocol.DeploymentListResult).Deployments[2].Parent != "d_2" {
+		t.Fatalf("deployment list = %#v, %v", deployments, err)
+	}
+	missing := run(t, "m_bootstrap", request(t, "version.inspect", "demo", protocol.VersionInspectArgs{Version: "v_99"}))
+	if missing.OK || missing.Error.Code != protocol.CodeNotFound {
+		t.Fatalf("missing version = %#v", missing)
 	}
 }
 

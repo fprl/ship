@@ -64,6 +64,11 @@ type DeployArgs struct {
 type OperationInspectArgs struct {
 	Operation string `json:"operation"`
 }
+type VersionListArgs struct{}
+type VersionInspectArgs struct {
+	Version string `json:"version"`
+}
+type DeploymentListArgs struct{}
 
 type ActionArgs interface{ actionArgs() }
 
@@ -73,6 +78,9 @@ func (*SourceNegotiateArgs) actionArgs()  {}
 func (*VersionCreateArgs) actionArgs()    {}
 func (*DeployArgs) actionArgs()           {}
 func (*OperationInspectArgs) actionArgs() {}
+func (*VersionListArgs) actionArgs()      {}
+func (*VersionInspectArgs) actionArgs()   {}
+func (*DeploymentListArgs) actionArgs()   {}
 
 func (r Request) TypedArgs() ActionArgs { return r.parsedArgs }
 
@@ -110,20 +118,85 @@ type AppInspectResult struct {
 // retained only so older walking-skeleton response fixtures remain readable.
 type Result struct {
 	AppRecordResult
-	Action       string             `json:"action,omitempty"`
-	Status       string             `json:"status,omitempty"`
-	Operation    string             `json:"operation,omitempty"`
-	Missing      []string           `json:"missing,omitempty"`
-	Active       bool               `json:"active,omitempty"`
-	Stage        string             `json:"stage,omitempty"`
-	Success      *bool              `json:"success,omitempty"`
-	Error        *Error             `json:"error,omitempty"`
-	VersionID    string             `json:"version_id,omitempty"`
-	ImageDigest  string             `json:"image_digest,omitempty"`
-	DeploymentID string             `json:"deployment_id,omitempty"`
-	Current      *AppInspectCurrent `json:"current,omitempty"`
-	Runtime      *AppInspectRuntime `json:"runtime,omitempty"`
-	Route        *AppInspectRoute   `json:"route,omitempty"`
+	Action       string              `json:"action,omitempty"`
+	Status       string              `json:"status,omitempty"`
+	Operation    string              `json:"operation,omitempty"`
+	Missing      []string            `json:"missing,omitempty"`
+	Active       bool                `json:"active,omitempty"`
+	Stage        string              `json:"stage,omitempty"`
+	Success      *bool               `json:"success,omitempty"`
+	Error        *Error              `json:"error,omitempty"`
+	VersionID    string              `json:"version_id,omitempty"`
+	ImageDigest  string              `json:"image_digest,omitempty"`
+	DeploymentID string              `json:"deployment_id,omitempty"`
+	Current      *AppInspectCurrent  `json:"current,omitempty"`
+	Runtime      *AppInspectRuntime  `json:"runtime,omitempty"`
+	Route        *AppInspectRoute    `json:"route,omitempty"`
+	Versions     []VersionSummary    `json:"versions,omitempty"`
+	Version      *VersionProjection  `json:"version,omitempty"`
+	Deployments  []DeploymentSummary `json:"deployments,omitempty"`
+}
+
+type VersionSummary struct {
+	ID          string    `json:"id"`
+	CreatedAt   Timestamp `json:"created_at"`
+	Actor       string    `json:"actor"`
+	Message     string    `json:"message"`
+	ImageDigest string    `json:"image_digest"`
+	SourceTree  string    `json:"source_tree"`
+}
+type ProcessLimits struct {
+	Memory string  `json:"memory,omitempty"`
+	CPU    float64 `json:"cpu,omitempty"`
+}
+type VersionProcess struct {
+	Name            string         `json:"name"`
+	CommandForm     string         `json:"command_form"`
+	Shell           string         `json:"shell,omitempty"`
+	Exec            []string       `json:"exec,omitempty"`
+	Port            int            `json:"port"`
+	Limits          *ProcessLimits `json:"limits,omitempty"`
+	HealthcheckHTTP string         `json:"healthcheck_http,omitempty"`
+}
+type VersionRoute struct {
+	Name    string `json:"name"`
+	Host    string `json:"host"`
+	Path    string `json:"path"`
+	Process string `json:"process"`
+}
+type VersionProjection struct {
+	Schema        int               `json:"schema"`
+	ID            string            `json:"id"`
+	App           string            `json:"app"`
+	CreatedAt     Timestamp         `json:"created_at"`
+	Actor         string            `json:"actor"`
+	Sponsor       string            `json:"sponsor"`
+	Message       string            `json:"message"`
+	SourceTree    string            `json:"source_tree"`
+	ClientVersion string            `json:"client_version"`
+	ImageDigest   string            `json:"image_digest"`
+	Process       VersionProcess    `json:"process"`
+	Routes        []VersionRoute    `json:"routes"`
+	Vars          map[string]string `json:"vars"`
+	SpecDigest    string            `json:"spec_digest"`
+}
+type VersionListResult struct {
+	Versions []VersionSummary `json:"versions"`
+}
+type VersionInspectResult struct {
+	Version VersionProjection `json:"version"`
+}
+type DeploymentSummary struct {
+	ID               string    `json:"id"`
+	Version          string    `json:"version"`
+	Parent           string    `json:"parent"`
+	Actor            string    `json:"actor"`
+	CreatedAt        Timestamp `json:"created_at"`
+	Reason           string    `json:"reason"`
+	TriggerOperation string    `json:"trigger_operation"`
+}
+type DeploymentListResult struct {
+	Deployments []DeploymentSummary `json:"deployments"`
 }
 
 type SourceNegotiateResult struct {
@@ -217,6 +290,15 @@ func DecodeResult(action string, result *Result) (any, error) {
 			return nil, errors.New("invalid deploy result")
 		}
 		return DeployResult{Operation: result.Operation}, nil
+	case "version.list":
+		return VersionListResult{Versions: result.Versions}, nil
+	case "version.inspect":
+		if result.Version == nil || result.Version.ID == "" || result.Version.App == "" || result.Version.CreatedAt.IsZero() {
+			return nil, errors.New("invalid version.inspect result")
+		}
+		return VersionInspectResult{Version: *result.Version}, nil
+	case "deployment.list":
+		return DeploymentListResult{Deployments: result.Deployments}, nil
 	default:
 		return nil, errors.New("unsupported action result")
 	}
@@ -288,6 +370,10 @@ func (r Request) validate() error {
 		if r.BodyKind != "none" || r.BodyBytes != 0 {
 			return protocolError("deploy cannot have a body")
 		}
+	case "version.list", "version.inspect", "deployment.list":
+		if r.BodyKind != "none" || r.BodyBytes != 0 {
+			return protocolError("%s cannot have a body", r.Action)
+		}
 	}
 	return nil
 }
@@ -307,6 +393,12 @@ func (r *Request) DecodeArgs() error {
 		target = &DeployArgs{}
 	case "operation.inspect":
 		target = &OperationInspectArgs{}
+	case "version.list":
+		target = &VersionListArgs{}
+	case "version.inspect":
+		target = &VersionInspectArgs{}
+	case "deployment.list":
+		target = &DeploymentListArgs{}
 	default:
 		return &Error{Code: CodeUnsupported, Message: "action is not supported"}
 	}
@@ -319,6 +411,9 @@ func (r *Request) DecodeArgs() error {
 	if args, ok := target.(*DeployArgs); ok && args.Version == "" {
 		return protocolError("deploy version is required")
 	}
+	if args, ok := target.(*VersionInspectArgs); ok && args.Version == "" {
+		return protocolError("version is required")
+	}
 	r.parsedArgs = target
 	return nil
 }
@@ -330,6 +425,21 @@ func EncodeResponse(w io.Writer, response Response) error {
 	}
 	_, err = fmt.Fprintf(w, "%s\n", data)
 	return err
+}
+
+// DecodeResponse strictly decodes one response line, rejecting unknown and
+// duplicate fields as well as trailing JSON.
+func DecodeResponse(data []byte) (Response, error) {
+	var response Response
+	if err := decodeStrict(data, &response); err != nil {
+		return Response{}, err
+	}
+	if response.Protocol != Version || response.RequestID == "" ||
+		(response.OK && response.Result == nil) || (response.OK && response.Error != nil) ||
+		(!response.OK && response.Error == nil) || (!response.OK && response.Result != nil) {
+		return Response{}, errors.New("invalid response envelope")
+	}
+	return response, nil
 }
 
 func decodeStrict(data []byte, dst any) error {

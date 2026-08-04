@@ -169,6 +169,26 @@ func TestRenderExtendedAppInspectUsesTypedProjection(t *testing.T) {
 	}
 }
 
+func TestRenderHistoryTablesAreAlignedAndStable(t *testing.T) {
+	ts := protocol.NewTimestamp(time.Date(2026, 8, 4, 12, 0, 0, 1, time.UTC))
+	result := client.Result{Response: protocol.Response{Protocol: protocol.Version, RequestID: "r", OK: true, Result: &protocol.Result{Versions: []protocol.VersionSummary{{ID: "v_1", CreatedAt: ts, Actor: "m_a", Message: "first", ImageDigest: "sha256:abc", SourceTree: "tree"}}}}}
+	var out bytes.Buffer
+	if err := render(&out, result, false, "version.list"); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); !strings.Contains(got, "ID   CREATED AT") || !strings.Contains(got, "v_1") || !strings.Contains(got, "first") {
+		t.Fatalf("version table = %q", got)
+	}
+	out.Reset()
+	result.Response.Result = &protocol.Result{Deployments: []protocol.DeploymentSummary{{ID: "d_2", Version: "v_2", Parent: "d_1", Actor: "m_a", CreatedAt: ts, Reason: "deploy", TriggerOperation: "op_x"}}}
+	if err := render(&out, result, false, "deployment.list"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "ID   VERSION") || !strings.Contains(out.String(), "d_2") {
+		t.Fatalf("deployment table = %q", out.String())
+	}
+}
+
 func fakeSSH(t *testing.T, response string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "ssh")

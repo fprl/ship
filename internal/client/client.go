@@ -216,10 +216,44 @@ func DoBody(ctx context.Context, cfg Config, req protocol.Request, body []byte) 
 		return Result{}, &ConnectionError{Message: "invalid gateway response: " + err.Error()}
 	}
 	result := Result{Response: response, Raw: append([]byte(nil), line...)}
+	if response.OK && (req.Action == "version.list" || req.Action == "version.inspect" || req.Action == "deployment.list") {
+		if _, err := protocol.DecodeResult(req.Action, response.Result); err != nil {
+			return Result{}, &ConnectionError{Message: "invalid gateway result: " + err.Error()}
+		}
+	}
 	if !response.OK {
 		return result, &EnvelopeError{Response: response}
 	}
 	return result, nil
+}
+
+// RunHistory sends one synchronous history read using the app in app.toml.
+func RunHistory(cfg Config, repoRoot, action, version string) (Result, string, error) {
+	manifestData, err := os.ReadFile(filepath.Join(repoRoot, "app.toml"))
+	if err != nil {
+		return Result{}, "", &ManifestError{Path: "app.toml", Cause: fmt.Errorf("read: %w", err)}
+	}
+	appManifest, err := manifest.ParseAppManifest(manifestData)
+	if err != nil {
+		return Result{}, "", &ManifestError{Path: "app.toml", Cause: err}
+	}
+	var args any
+	switch action {
+	case "version.list":
+		args = protocol.VersionListArgs{}
+	case "version.inspect":
+		args = protocol.VersionInspectArgs{Version: version}
+	case "deployment.list":
+		args = protocol.DeploymentListArgs{}
+	default:
+		return Result{}, "", fmt.Errorf("unsupported history action %q", action)
+	}
+	req, err := NewRequest(action, appManifest.App, args)
+	if err != nil {
+		return Result{}, "", err
+	}
+	result, err := Do(context.Background(), cfg, req)
+	return result, appManifest.App, err
 }
 
 var pollInterval = 2 * time.Second
@@ -520,18 +554,5 @@ func oneLine(data []byte) ([]byte, error) {
 }
 
 func decodeResponse(line []byte) (protocol.Response, error) {
-	dec := json.NewDecoder(bytes.NewReader(line))
-	dec.DisallowUnknownFields()
-	var response protocol.Response
-	if err := dec.Decode(&response); err != nil {
-		return protocol.Response{}, err
-	}
-	var extra any
-	if err := dec.Decode(&extra); err != io.EOF {
-		return protocol.Response{}, errors.New("trailing JSON input")
-	}
-	if response.Protocol != protocol.Version || response.RequestID == "" || (response.OK && response.Result == nil) || (response.OK && response.Error != nil) || (!response.OK && response.Error == nil) || (!response.OK && response.Result != nil) {
-		return protocol.Response{}, errors.New("invalid response envelope")
-	}
-	return response, nil
+	return protocol.DecodeResponse(line)
 }

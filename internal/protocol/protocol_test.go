@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"strconv"
 	"strings"
 	"testing"
@@ -124,6 +125,40 @@ func TestDeployArgsRequireVersionAndRejectUnknownFields(t *testing.T) {
 	args, ok := req.TypedArgs().(*DeployArgs)
 	if !ok || args.Version != "v_1" {
 		t.Fatalf("deploy args = %#v", req.TypedArgs())
+	}
+}
+
+func TestHistoryArgsAndResultsStrictRoundTrip(t *testing.T) {
+	for _, tc := range []struct {
+		action string
+		args   ActionArgs
+	}{
+		{"version.list", &VersionListArgs{}},
+		{"version.inspect", &VersionInspectArgs{Version: "v_1"}},
+		{"deployment.list", &DeploymentListArgs{}},
+	} {
+		b, err := json.Marshal(tc.args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := sha256.Sum256(nil)
+		req := []byte(`{"protocol":1,"request_id":"r1","action":"` + tc.action + `","app":"demo","args":` + string(b) + `,"body_kind":"none","body_bytes":0,"body_sha256":"` + hex.EncodeToString(h[:]) + `","client_version":"test"}` + "\n")
+		decoded, _, err := DecodeRequest(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if decoded.TypedArgs() == nil {
+			t.Fatalf("%s args were not typed", tc.action)
+		}
+	}
+	if _, err := DecodeResult("version.list", &Result{Versions: []VersionSummary{{ID: "v_1", CreatedAt: NewTimestamp(time.Now().UTC()), Actor: "m_a"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DecodeResult("deployment.list", &Result{Deployments: []DeploymentSummary{}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := DecodeRequest([]byte(`{"protocol":1,"request_id":"r1","action":"version.inspect","app":"demo","args":{"version":"v_1","extra":1},"body_kind":"none","body_bytes":0,"body_sha256":"` + hex.EncodeToString(make([]byte, 32)) + `","client_version":"test"}` + "\n")); err == nil {
+		t.Fatal("unknown history arg accepted")
 	}
 }
 

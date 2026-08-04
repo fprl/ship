@@ -139,9 +139,87 @@ func dispatch(root string, member records.Member, req protocol.Request, body []b
 	case "deploy":
 		args := req.TypedArgs().(*protocol.DeployArgs)
 		return createOperation(root, member, req, "deploy", args.Version, "")
+	case "version.list":
+		return listVersions(root, req.RequestID, req.App)
+	case "version.inspect":
+		args := req.TypedArgs().(*protocol.VersionInspectArgs)
+		return inspectVersion(root, req.RequestID, req.App, args.Version)
+	case "deployment.list":
+		return listDeployments(root, req.RequestID, req.App)
 	default:
 		return failure(req.RequestID, protocol.CodeUnsupported, "action is not supported")
 	}
+}
+
+func requireApp(root, app string) (records.App, error) {
+	if records.AppID(app) == "" {
+		return records.App{}, records.ErrNotFound
+	}
+	return records.LoadApp(root, app)
+}
+
+func listVersions(root, requestID, app string) protocol.Response {
+	if _, err := requireApp(root, app); err != nil {
+		return failure(requestID, protocol.CodeNotFound, "App not found")
+	}
+	versions, err := records.ListVersions(root, records.AppID(app))
+	if err != nil {
+		return failure(requestID, protocol.CodeProtocolViolation, "could not list Versions")
+	}
+	items := make([]protocol.VersionSummary, 0, len(versions))
+	for _, v := range versions {
+		items = append(items, protocol.VersionSummary{ID: v.ID, CreatedAt: v.CreatedAt, Actor: v.Actor, Message: v.Message, ImageDigest: v.ImageDigest, SourceTree: v.SourceTree})
+	}
+	return protocol.Response{Protocol: protocol.Version, RequestID: requestID, OK: true, Result: &protocol.Result{Versions: items}}
+}
+
+func inspectVersion(root, requestID, app, versionID string) protocol.Response {
+	if _, err := requireApp(root, app); err != nil {
+		return failure(requestID, protocol.CodeNotFound, "App not found")
+	}
+	v, err := records.LoadVersion(root, records.AppID(app), versionID)
+	if err != nil {
+		if errors.Is(err, records.ErrNotFound) || errors.Is(err, records.ErrInvalidID) {
+			return failure(requestID, protocol.CodeNotFound, "Version not found")
+		}
+		return failure(requestID, protocol.CodeProtocolViolation, "could not inspect Version")
+	}
+	return protocol.Response{Protocol: protocol.Version, RequestID: requestID, OK: true, Result: &protocol.Result{Version: &protocol.VersionProjection{
+		Schema: v.Schema, ID: v.ID, App: v.App, CreatedAt: v.CreatedAt, Actor: v.Actor, Sponsor: v.Sponsor, Message: v.Message,
+		SourceTree: v.SourceTree, ClientVersion: v.ClientVersion, ImageDigest: v.ImageDigest, Process: protocol.VersionProcess{
+			Name: v.Process.Name, CommandForm: v.Process.CommandForm, Shell: v.Process.Shell, Exec: v.Process.Exec, Port: v.Process.Port,
+			Limits: versionLimits(v.Process.Limits), HealthcheckHTTP: v.Process.HealthcheckHTTP,
+		}, Routes: versionRoutes(v.Routes), Vars: v.Vars, SpecDigest: v.SpecDigest,
+	}}}
+}
+
+func versionLimits(l *records.ProcessLimits) *protocol.ProcessLimits {
+	if l == nil {
+		return nil
+	}
+	return &protocol.ProcessLimits{Memory: l.Memory, CPU: l.CPU}
+}
+func versionRoutes(routes []records.Route) []protocol.VersionRoute {
+	out := make([]protocol.VersionRoute, 0, len(routes))
+	for _, r := range routes {
+		out = append(out, protocol.VersionRoute{Name: r.Name, Host: r.Host, Path: r.Path, Process: r.Process})
+	}
+	return out
+}
+
+func listDeployments(root, requestID, app string) protocol.Response {
+	if _, err := requireApp(root, app); err != nil {
+		return failure(requestID, protocol.CodeNotFound, "App not found")
+	}
+	deployments, err := records.ListDeployments(root, records.AppID(app))
+	if err != nil {
+		return failure(requestID, protocol.CodeProtocolViolation, "could not list Deployments")
+	}
+	items := make([]protocol.DeploymentSummary, 0, len(deployments))
+	for _, d := range deployments {
+		items = append(items, protocol.DeploymentSummary{ID: d.ID, Version: d.Version, Parent: d.Parent, Actor: d.Actor, CreatedAt: d.CreatedAt, Reason: d.Reason, TriggerOperation: d.TriggerOperationID})
+	}
+	return protocol.Response{Protocol: protocol.Version, RequestID: requestID, OK: true, Result: &protocol.Result{Deployments: items}}
 }
 
 func negotiateSource(root string, offered []string) ([]string, error) {

@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"text/tabwriter"
 	"time"
 
 	"github.com/alecthomas/kong"
@@ -16,13 +17,14 @@ import (
 )
 
 type CLI struct {
-	Target     string           `name:"target" env:"SHIP_TARGET" help:"SSH target, for example root@203.0.113.7"`
-	KnownHosts string           `name:"known-hosts" env:"SHIP_KNOWN_HOSTS" help:"pinned known_hosts file"`
-	Identity   string           `name:"identity" env:"SHIP_IDENTITY" help:"product private key"`
-	App        AppCommand       `cmd:"app"`
-	Version    VersionCommand   `cmd:"version"`
-	Deploy     DeployCommand    `cmd:"deploy"`
-	Operation  OperationCommand `cmd:"operation"`
+	Target     string            `name:"target" env:"SHIP_TARGET" help:"SSH target, for example root@203.0.113.7"`
+	KnownHosts string            `name:"known-hosts" env:"SHIP_KNOWN_HOSTS" help:"pinned known_hosts file"`
+	Identity   string            `name:"identity" env:"SHIP_IDENTITY" help:"product private key"`
+	App        AppCommand        `cmd:"app"`
+	Version    VersionCommand    `cmd:"version"`
+	Deploy     DeployCommand     `cmd:"deploy"`
+	Deployment DeploymentCommand `cmd:"deployment"`
+	Operation  OperationCommand  `cmd:"operation"`
 }
 
 type AppCommand struct {
@@ -38,11 +40,26 @@ type AppInspectCommand struct {
 	JSON bool   `help:"render JSON"`
 }
 type VersionCommand struct {
-	Create VersionCreateCommand `cmd:"create"`
+	Create  VersionCreateCommand  `cmd:"create"`
+	List    VersionListCommand    `cmd:"list"`
+	Inspect VersionInspectCommand `cmd:"inspect"`
 }
 type VersionCreateCommand struct {
 	Message string `name:"message" short:"m" help:"version message"`
 	JSON    bool   `help:"render JSON"`
+}
+type VersionListCommand struct {
+	JSON bool `help:"render JSON"`
+}
+type VersionInspectCommand struct {
+	Version string `arg:""`
+	JSON    bool   `help:"render JSON"`
+}
+type DeploymentCommand struct {
+	List DeploymentListCommand `cmd:"list"`
+}
+type DeploymentListCommand struct {
+	JSON bool `help:"render JSON"`
 }
 type DeployCommand struct {
 	Version string `arg:"" optional:""`
@@ -104,6 +121,28 @@ func Execute(args []string, in io.Reader, out, errOut io.Writer) error {
 		}
 		return client.RunDeploy(client.Config{Target: model.Target, KnownHosts: model.KnownHosts, Identity: model.Identity}, cwd, model.Deploy.Version, "", model.Deploy.JSON, out, errOut)
 	}
+	if action, ok := historyCommand(&model, ctx.Command()); ok {
+		cwd, err := os.Getwd()
+		if err != nil {
+			return err
+		}
+		version, jsonOutput := "", false
+		switch action {
+		case "version.list":
+			jsonOutput = model.Version.List.JSON
+		case "version.inspect":
+			version, jsonOutput = model.Version.Inspect.Version, model.Version.Inspect.JSON
+		case "deployment.list":
+			jsonOutput = model.Deployment.List.JSON
+		}
+		result, _, transportErr := client.RunHistory(client.Config{Target: model.Target, KnownHosts: model.KnownHosts, Identity: model.Identity}, cwd, action, version)
+		if result.Raw != nil {
+			if err := render(out, result, jsonOutput, action); err != nil {
+				return err
+			}
+		}
+		return transportErr
+	}
 	action, app, actionArgs, jsonOutput := commandInfo(&model, ctx.Command())
 	req, err := client.NewRequest(action, app, actionArgs)
 	if err != nil {
@@ -118,6 +157,19 @@ func Execute(args []string, in io.Reader, out, errOut io.Writer) error {
 	return transportErr
 }
 
+func historyCommand(c *CLI, command string) (string, bool) {
+	switch {
+	case strings.HasPrefix(command, "version list"):
+		return "version.list", true
+	case strings.HasPrefix(command, "version inspect"):
+		return "version.inspect", true
+	case strings.HasPrefix(command, "deployment list"):
+		return "deployment.list", true
+	default:
+		return "", false
+	}
+}
+
 func commandInfo(c *CLI, command string) (string, string, any, bool) {
 	switch {
 	case strings.HasPrefix(command, "app create"):
@@ -130,6 +182,12 @@ func commandInfo(c *CLI, command string) (string, string, any, bool) {
 		return "deploy", "", protocol.DeployArgs{Version: c.Deploy.Version}, c.Deploy.JSON
 	case strings.HasPrefix(command, "operation inspect"):
 		return "operation.inspect", "", protocol.OperationInspectArgs{Operation: c.Operation.Inspect.Operation}, c.Operation.Inspect.JSON
+	case strings.HasPrefix(command, "version list"):
+		return "version.list", "", protocol.VersionListArgs{}, c.Version.List.JSON
+	case strings.HasPrefix(command, "version inspect"):
+		return "version.inspect", "", protocol.VersionInspectArgs{Version: c.Version.Inspect.Version}, c.Version.Inspect.JSON
+	case strings.HasPrefix(command, "deployment list"):
+		return "deployment.list", "", protocol.DeploymentListArgs{}, c.Deployment.List.JSON
 	default:
 		return "", "", struct{}{}, false
 	}
@@ -160,6 +218,27 @@ func render(w io.Writer, result client.Result, jsonOutput bool, action string) e
 			}
 			return renderAppInspect(w, value.(protocol.AppInspectResult))
 		}
+		if action == "version.list" {
+			value, err := protocol.DecodeResult(action, response.Result)
+			if err != nil {
+				return err
+			}
+			return renderVersionList(w, value.(protocol.VersionListResult))
+		}
+		if action == "version.inspect" {
+			value, err := protocol.DecodeResult(action, response.Result)
+			if err != nil {
+				return err
+			}
+			return renderVersionInspect(w, value.(protocol.VersionInspectResult))
+		}
+		if action == "deployment.list" {
+			value, err := protocol.DecodeResult(action, response.Result)
+			if err != nil {
+				return err
+			}
+			return renderDeploymentList(w, value.(protocol.DeploymentListResult))
+		}
 		if response.Result.Action != "" || response.Result.Status != "" {
 			if action == "operation.inspect" {
 				value, err := protocol.DecodeResult(action, response.Result)
@@ -173,6 +252,37 @@ func render(w io.Writer, result client.Result, jsonOutput bool, action string) e
 		}
 	}
 	return fmt.Errorf("invalid typed result")
+}
+
+func renderVersionList(w io.Writer, result protocol.VersionListResult) error {
+	t := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(t, "ID\tCREATED AT\tACTOR\tMESSAGE\tIMAGE DIGEST\tSOURCE TREE")
+	for _, v := range result.Versions {
+		fmt.Fprintf(t, "%s\t%s\t%s\t%s\t%s\t%s\n", v.ID, v.CreatedAt.Format(time.RFC3339Nano), v.Actor, v.Message, v.ImageDigest, v.SourceTree)
+	}
+	return t.Flush()
+}
+
+func renderVersionInspect(w io.Writer, result protocol.VersionInspectResult) error {
+	v := result.Version
+	if _, err := fmt.Fprintf(w, "id: %s\napp: %s\ncreated_at: %s\nactor: %s\nsponsor: %s\nmessage: %s\nsource_tree: %s\nclient_version: %s\nimage_digest: %s\nspec_digest: %s\nprocess: name=%s command_form=%s port=%d\n", v.ID, v.App, v.CreatedAt.Format(time.RFC3339Nano), v.Actor, v.Sponsor, v.Message, v.SourceTree, v.ClientVersion, v.ImageDigest, v.SpecDigest, v.Process.Name, v.Process.CommandForm, v.Process.Port); err != nil {
+		return err
+	}
+	for _, route := range v.Routes {
+		if _, err := fmt.Fprintf(w, "route: %s host=%s path=%s process=%s\n", route.Name, route.Host, route.Path, route.Process); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func renderDeploymentList(w io.Writer, result protocol.DeploymentListResult) error {
+	t := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(t, "ID\tVERSION\tPARENT\tACTOR\tCREATED AT\tREASON\tTRIGGER OPERATION")
+	for _, d := range result.Deployments {
+		fmt.Fprintf(t, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", d.ID, d.Version, d.Parent, d.Actor, d.CreatedAt.Format(time.RFC3339Nano), d.Reason, d.TriggerOperation)
+	}
+	return t.Flush()
 }
 
 func renderOperation(w io.Writer, result protocol.OperationInspectResult) error {
