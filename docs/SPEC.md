@@ -837,6 +837,8 @@ the cause and replacement invariant.
 - DO use receiver-specific idmapped mounts for granted host Resources.
 - DO use forced SSH commands, pinned hosts and sponsored agent credentials.
 - DO keep human TOML and machine strict JSON separate.
+- DO run every integration gate on the disposable Hetzner proof server;
+  local `go test -race` covers pure logic only.
 - DO keep every destructive command honest about which bytes and snapshots it
   affects.
 
@@ -858,10 +860,21 @@ the cause and replacement invariant.
   multi-box syntax in v0.
 - DON'T enable Version URLs until wildcard DNS-01 or an operator wildcard has
   passed its integration gate.
+- DON'T add a local VM integration harness. Push needed Lima only because no
+  real box existed; Ship has one, and `server rebuild` is the clean-slate
+  mechanism — never accumulated cleanup code.
 
 ## 20. Required test properties
 
 Each implementation packet adds focused tests plus one real-box exit test.
+
+Two test environments exist, deliberately: `go test -race ./...` runs
+anywhere and covers pure logic — parsing, records, digests, framing, fuzz.
+Every integration gate runs on the disposable Hetzner proof server. Failure
+runs capture their own diagnostics (unit journals, container inspect, active
+Caddy config); a dirty server is repaired by rebuild, not by cleanup code.
+Soak and power-cycle batteries arrive with the recovery packet, not before.
+
 At minimum, the completed v0 must continuously establish:
 
 - immutable writers never replace an existing record;

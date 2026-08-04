@@ -82,6 +82,10 @@ the two-reviewer-pass limit. When a stop rule fires: commit, update
 TASKS.md Status and NEXT, report. A partial packet with named open findings
 is a success.
 
+Expect 2–3 fix rounds the first time a packet's integration gate runs on the
+real box — ownership/journal/systemd failures that unit tests cannot catch
+are normal there, not model defects by default.
+
 ## 5. Token discipline
 
 You are a conductor, not a reader: targeted reads, diffs, and test output
