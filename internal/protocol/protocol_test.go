@@ -128,6 +128,25 @@ func TestDeployArgsRequireVersionAndRejectUnknownFields(t *testing.T) {
 	}
 }
 
+func TestRollbackArgsHaveNoVersionAndCarryOperationResult(t *testing.T) {
+	h := sha256.Sum256(nil)
+	data := []byte(`{"protocol":1,"request_id":"r1","action":"rollback","app":"demo","args":{},"body_kind":"none","body_bytes":0,"body_sha256":"` + hex.EncodeToString(h[:]) + `","client_version":"test"}` + "\n")
+	req, _, err := DecodeRequest(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := req.TypedArgs().(*RollbackArgs); !ok {
+		t.Fatalf("rollback args = %#v", req.TypedArgs())
+	}
+	value, err := DecodeResult("rollback", &Result{Operation: "op_rollback"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result, ok := value.(RollbackResult); !ok || result.Operation != "op_rollback" {
+		t.Fatalf("rollback result = %#v", value)
+	}
+}
+
 func TestHistoryArgsAndResultsStrictRoundTrip(t *testing.T) {
 	for _, tc := range []struct {
 		action string

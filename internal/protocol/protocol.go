@@ -61,6 +61,7 @@ type VersionCreateArgs struct {
 type DeployArgs struct {
 	Version string `json:"version"`
 }
+type RollbackArgs struct{}
 type OperationInspectArgs struct {
 	Operation string `json:"operation"`
 }
@@ -77,6 +78,7 @@ func (*AppInspectArgs) actionArgs()       {}
 func (*SourceNegotiateArgs) actionArgs()  {}
 func (*VersionCreateArgs) actionArgs()    {}
 func (*DeployArgs) actionArgs()           {}
+func (*RollbackArgs) actionArgs()         {}
 func (*OperationInspectArgs) actionArgs() {}
 func (*VersionListArgs) actionArgs()      {}
 func (*VersionInspectArgs) actionArgs()   {}
@@ -208,6 +210,9 @@ type VersionCreateResult struct {
 type DeployResult struct {
 	Operation string `json:"operation"`
 }
+type RollbackResult struct {
+	Operation string `json:"operation"`
+}
 type OperationInspectResult struct {
 	Operation    string `json:"operation"`
 	Action       string `json:"action"`
@@ -290,6 +295,11 @@ func DecodeResult(action string, result *Result) (any, error) {
 			return nil, errors.New("invalid deploy result")
 		}
 		return DeployResult{Operation: result.Operation}, nil
+	case "rollback":
+		if result.Operation == "" {
+			return nil, errors.New("invalid rollback result")
+		}
+		return RollbackResult{Operation: result.Operation}, nil
 	case "version.list":
 		return VersionListResult{Versions: result.Versions}, nil
 	case "version.inspect":
@@ -370,6 +380,10 @@ func (r Request) validate() error {
 		if r.BodyKind != "none" || r.BodyBytes != 0 {
 			return protocolError("deploy cannot have a body")
 		}
+	case "rollback":
+		if r.BodyKind != "none" || r.BodyBytes != 0 {
+			return protocolError("rollback cannot have a body")
+		}
 	case "version.list", "version.inspect", "deployment.list":
 		if r.BodyKind != "none" || r.BodyBytes != 0 {
 			return protocolError("%s cannot have a body", r.Action)
@@ -391,6 +405,8 @@ func (r *Request) DecodeArgs() error {
 		target = &VersionCreateArgs{}
 	case "deploy":
 		target = &DeployArgs{}
+	case "rollback":
+		target = &RollbackArgs{}
 	case "operation.inspect":
 		target = &OperationInspectArgs{}
 	case "version.list":

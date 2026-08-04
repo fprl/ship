@@ -286,6 +286,35 @@ func TestVersionCreateZeroBodyDoesNotCreateStagingFile(t *testing.T) {
 	}
 }
 
+func TestRollbackPersistsRequestBeforeLaunchingOperation(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("SHIP_STORAGE_ROOT", root)
+	if err := records.CreateMember(root, owner("m_bootstrap", "bootstrap")); err != nil {
+		t.Fatal(err)
+	}
+	if err := records.CreateApp(root, records.App{Schema: 1, ID: "a_demo", Name: "demo", CreatedAt: protocol.NewTimestamp(fixedTime()), Creator: "m_bootstrap", Sponsor: "m_bootstrap"}); err != nil {
+		t.Fatal(err)
+	}
+	old := systemdRun
+	t.Cleanup(func() { systemdRun = old })
+	var launched string
+	systemdRun = func(args ...string) error {
+		if len(args) != 5 || args[1] != "--property=KillMode=process" {
+			t.Fatalf("systemd-run args = %#v", args)
+		}
+		launched = args[4]
+		op, err := records.LoadOperationRequest(root, launched)
+		if err != nil || op.Action != "rollback" || op.Tree != "" {
+			t.Fatalf("rollback request at launch = %#v, %v", op, err)
+		}
+		return nil
+	}
+	resp := run(t, "m_bootstrap", request(t, "rollback", "demo", protocol.RollbackArgs{}))
+	if !resp.OK || resp.Result.Operation != launched {
+		t.Fatalf("rollback response = %#v", resp)
+	}
+}
+
 func TestOperationInspectActiveTerminalAndUnknown(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("SHIP_STORAGE_ROOT", root)

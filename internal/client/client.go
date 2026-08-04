@@ -396,7 +396,25 @@ func RunDeploy(cfg Config, repoRoot, version, message string, jsonOut bool, out,
 			return err
 		}
 	}
-	req, err := NewRequest("deploy", appManifest.App, protocol.DeployArgs{Version: version})
+	return runDeployment(cfg, appManifest.App, "deploy", protocol.DeployArgs{Version: version}, jsonOut, out, errOut)
+}
+
+// RunRollback submits a rollback for the App in app.toml and polls its long
+// operation to completion.
+func RunRollback(cfg Config, repoRoot string, jsonOut bool, out, errOut io.Writer) error {
+	manifestData, err := os.ReadFile(filepath.Join(repoRoot, "app.toml"))
+	if err != nil {
+		return &ManifestError{Path: "app.toml", Cause: fmt.Errorf("read: %w", err)}
+	}
+	appManifest, err := manifest.ParseAppManifest(manifestData)
+	if err != nil {
+		return &ManifestError{Path: "app.toml", Cause: err}
+	}
+	return runDeployment(cfg, appManifest.App, "rollback", protocol.RollbackArgs{}, jsonOut, out, errOut)
+}
+
+func runDeployment(cfg Config, app, action string, args any, jsonOut bool, out, errOut io.Writer) error {
+	req, err := NewRequest(action, app, args)
 	if err != nil {
 		return err
 	}
@@ -404,12 +422,20 @@ func RunDeploy(cfg Config, repoRoot, version, message string, jsonOut bool, out,
 	if err != nil {
 		return renderCommandError(err, created, jsonOut, out, errOut)
 	}
-	value, err := protocol.DecodeResult("deploy", created.Response.Result)
+	value, err := protocol.DecodeResult(action, created.Response.Result)
 	if err != nil {
 		return err
 	}
-	operation := value.(protocol.DeployResult).Operation
-	return pollOperation(cfg, appManifest.App, operation, jsonOut, out, errOut)
+	var operation string
+	switch result := value.(type) {
+	case protocol.DeployResult:
+		operation = result.Operation
+	case protocol.RollbackResult:
+		operation = result.Operation
+	default:
+		return fmt.Errorf("invalid %s result", action)
+	}
+	return pollOperation(cfg, app, operation, jsonOut, out, errOut)
 }
 
 func pollOperation(cfg Config, app, operation string, jsonOut bool, out, errOut io.Writer) error {

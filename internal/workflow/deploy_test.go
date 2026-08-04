@@ -2,6 +2,8 @@ package workflow
 
 import (
 	"errors"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -144,6 +146,120 @@ func TestDeployActivationFailureLeavesNewCurrentAndSkipsCreationOnExactReuse(t *
 	}
 }
 
+func TestRollbackReusesWarmParentAndPublishesFreshDeployment(t *testing.T) {
+	root, v, deployOp := deployFixture(t, true)
+	current := records.Deployment{Schema: 1, ID: "d_2", App: "a_shop", Version: v.ID, Parent: "d_1", Actor: "m_alice", Sponsor: "m_alice", CreatedAt: v.CreatedAt, Reason: "deploy", TriggerOperationID: "op_current"}
+	if err := records.CreateDeployment(root, current); err != nil {
+		t.Fatal(err)
+	}
+	if err := records.WriteCurrent(root, "a_shop", current.ID); err != nil {
+		t.Fatal(err)
+	}
+	op := rollbackOperation(t, root, deployOp)
+	config := filepath.Join(t.TempDir(), "box.toml")
+	if err := os.WriteFile(config, []byte("domain = \"box.example\"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SHIP_BOX_CONFIG", config)
+	old := saveWorkflowHooks()
+	t.Cleanup(func() { restoreWorkflowHooks(old) })
+	exact := shipruntime.ManagedContainer{ID: "warm-parent", Running: true, Labels: map[string]string{
+		"ship.managed": "true", "ship.app": v.App, "ship.version": v.ID, "ship.process": v.Process.Name, "ship.spec": v.SpecDigest,
+	}}
+	FindManaged = func(string) ([]shipruntime.ManagedContainer, error) {
+		return []shipruntime.ManagedContainer{exact}, nil
+	}
+	created := 0
+	CreateProcessContainer = func(records.Version, string) (string, error) {
+		created++
+		return "unexpected", nil
+	}
+	ObservedPort = func(string, int) (int, error) { return 18080, nil }
+	ReadinessGate = func(records.Version, string, int) error { return nil }
+	CompileProjection = func([]edge.AppInput) ([]byte, error) { return []byte(`{"ok":true}`), nil }
+	ActivateProjection = func(string, []byte) error { return nil }
+	WatchServing = func(string) error { return nil }
+
+	if err := RunRollback(root, op); err != nil {
+		t.Fatal(err)
+	}
+	if created != 0 {
+		t.Fatalf("warm parent created %d replacement containers", created)
+	}
+	d, err := records.LoadDeployment(root, "a_shop", "d_3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Version != v.ID || d.Parent != "d_2" || d.Reason != "rollback" || d.ID == "d_2" {
+		t.Fatalf("rollback Deployment = %#v", d)
+	}
+	result, err := records.LoadOperationResult(root, op.ID)
+	if err != nil || !result.Success || result.Payload.VersionID != v.ID || result.Payload.DeploymentID != "d_3" {
+		t.Fatalf("rollback result = %#v, %v", result, err)
+	}
+}
+
+func TestRollbackWithoutCurrentOrParentRefusesBeforeRuntimeEffects(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		withParent  bool
+		wantCurrent string
+	}{
+		{name: "without current", withParent: false},
+		{name: "without parent", withParent: true, wantCurrent: "d_1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, _, deployOp := deployFixture(t, tc.withParent)
+			op := rollbackOperation(t, root, deployOp)
+			old := saveWorkflowHooks()
+			t.Cleanup(func() { restoreWorkflowHooks(old) })
+			FindManaged = func(string) ([]shipruntime.ManagedContainer, error) {
+				t.Fatal("runtime was observed before rollback refusal")
+				return nil, nil
+			}
+			CreateProcessContainer = func(records.Version, string) (string, error) {
+				t.Fatal("container was created before rollback refusal")
+				return "", nil
+			}
+
+			if err := RunRollback(root, op); err == nil {
+				t.Fatal("rollback without a parent was accepted")
+			}
+			if current, err := records.ReadCurrent(root, "a_shop"); tc.wantCurrent == "" {
+				if !errors.Is(err, records.ErrNotFound) {
+					t.Fatalf("current = %q, err=%v, want no current", current, err)
+				}
+			} else if err != nil || current != tc.wantCurrent {
+				t.Fatalf("current = %q, err=%v, want %q", current, err, tc.wantCurrent)
+			}
+			if _, err := records.LoadDeployment(root, "a_shop", "d_2"); !errors.Is(err, records.ErrNotFound) {
+				t.Fatalf("refusal wrote a Deployment: %v", err)
+			}
+			result, err := records.LoadOperationResult(root, op.ID)
+			if err != nil || result.Success || result.Error == nil || result.Error.Code != "rollback_unavailable" {
+				t.Fatalf("rollback refusal result = %#v, %v", result, err)
+			}
+		})
+	}
+}
+
+func TestWatchServingRejects308Redirect(t *testing.T) {
+	oldDeadline, oldEvery := watchDeadline, watchEvery
+	watchDeadline, watchEvery = 2*time.Millisecond, time.Millisecond
+	t.Cleanup(func() { watchDeadline, watchEvery = oldDeadline, oldEvery })
+	calls := 0
+	err := watchServingWith("shop.box.example", func(req *http.Request) (*http.Response, error) {
+		calls++
+		if req.Host != "shop.box.example" || req.URL.String() != "http://127.0.0.1:80/" {
+			t.Fatalf("watch request = host %q URL %q", req.Host, req.URL)
+		}
+		return &http.Response{StatusCode: http.StatusPermanentRedirect, Body: io.NopCloser(strings.NewReader("redirect")), Request: req}, nil
+	})
+	if err == nil || calls == 0 {
+		t.Fatalf("308 was accepted, err=%v calls=%d", err, calls)
+	}
+}
+
 type workflowHooks struct {
 	create   func(records.Version, string) (string, error)
 	port     func(string, int) (int, error)
@@ -196,4 +312,15 @@ func deployFixture(t *testing.T, withParent bool) (string, records.Version, reco
 		t.Fatal(err)
 	}
 	return root, v, op
+}
+
+func rollbackOperation(t *testing.T, root string, base records.OperationRequest) records.OperationRequest {
+	t.Helper()
+	base.ID = "op_rollbacktest"
+	base.Action = "rollback"
+	base.Tree = ""
+	if err := records.CreateOperationRequest(root, base); err != nil {
+		t.Fatal(err)
+	}
+	return base
 }

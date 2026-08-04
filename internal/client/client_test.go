@@ -163,6 +163,37 @@ func TestRunDeployWithoutVersionCreatesThenDeploysOneJSONLine(t *testing.T) {
 	}
 }
 
+func TestRunRollbackUsesStandardPollingAndNamesRestoredDeployment(t *testing.T) {
+	repo := t.TempDir()
+	if err := os.WriteFile(filepath.Join(repo, "app.toml"), []byte("app = \"slice\"\nbox = \"box.example.com\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ssh := filepath.Join(t.TempDir(), "ssh")
+	script := `#!/bin/sh
+read header
+case "$header" in
+  *'"action":"rollback"'*) printf '%s\n' '{"protocol":1,"request_id":"r","ok":true,"result":{"operation":"op_rollback"}}' ;;
+  *'"action":"operation.inspect"'*) printf '%s\n' '{"protocol":1,"request_id":"r","ok":true,"result":{"operation":"op_rollback","action":"rollback","stage":"watch","success":true,"version_id":"v_parent","deployment_id":"d_rollback","image_digest":"sha256:parent"}}' ;;
+esac
+`
+	if err := os.WriteFile(ssh, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	oldPath := SSHCommandPath
+	SSHCommandPath = ssh
+	t.Cleanup(func() { SSHCommandPath = oldPath })
+	var out, errOut bytes.Buffer
+	if err := RunRollback(Config{Target: "root@example", KnownHosts: "known_hosts", Identity: "identity"}, repo, false, &out, &errOut); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "deployment: d_rollback") || !strings.Contains(out.String(), "version: v_parent") {
+		t.Fatalf("rollback output = %q", out.String())
+	}
+	if errOut.Len() != 0 {
+		t.Fatalf("rollback stderr = %q", errOut.String())
+	}
+}
+
 func TestRunVersionCreateMissingManifestFailsBeforeSSH(t *testing.T) {
 	repo := t.TempDir()
 	called := filepath.Join(t.TempDir(), "called")

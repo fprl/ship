@@ -78,6 +78,8 @@ func RunOperation(operationID string) error {
 		return version.RunOperation(operationID)
 	case "deploy":
 		return workflow.RunDeploy(root, op)
+	case "rollback":
+		return workflow.RunRollback(root, op)
 	default:
 		return fmt.Errorf("unsupported operation action %q", op.Action)
 	}
@@ -139,6 +141,8 @@ func dispatch(root string, member records.Member, req protocol.Request, body []b
 	case "deploy":
 		args := req.TypedArgs().(*protocol.DeployArgs)
 		return createOperation(root, member, req, "deploy", args.Version, "")
+	case "rollback":
+		return createOperation(root, member, req, "rollback", "", "")
 	case "version.list":
 		return listVersions(root, req.RequestID, req.App)
 	case "version.inspect":
@@ -334,7 +338,7 @@ func createOperationWithBody(root string, member records.Member, req protocol.Re
 		Actor: member.ID, Sponsor: member.ID, CreatedAt: protocol.NewTimestamp(time.Now().UTC()),
 		Tree: args.Tree, Message: args.Message, BodySHA256: req.BodySHA256,
 	}
-	if action == "deploy" {
+	if action == "deploy" || action == "rollback" {
 		request.Tree = target
 		request.BodySHA256 = ""
 	}

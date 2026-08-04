@@ -23,6 +23,7 @@ type CLI struct {
 	App        AppCommand        `cmd:"app"`
 	Version    VersionCommand    `cmd:"version"`
 	Deploy     DeployCommand     `cmd:"deploy"`
+	Rollback   RollbackCommand   `cmd:"rollback"`
 	Deployment DeploymentCommand `cmd:"deployment"`
 	Operation  OperationCommand  `cmd:"operation"`
 }
@@ -64,6 +65,9 @@ type DeploymentListCommand struct {
 type DeployCommand struct {
 	Version string `arg:"" optional:""`
 	JSON    bool   `help:"render JSON"`
+}
+type RollbackCommand struct {
+	JSON bool `help:"render JSON"`
 }
 type OperationCommand struct {
 	Inspect OperationInspectCommand `cmd:"inspect"`
@@ -120,6 +124,13 @@ func Execute(args []string, in io.Reader, out, errOut io.Writer) error {
 			return err
 		}
 		return client.RunDeploy(client.Config{Target: model.Target, KnownHosts: model.KnownHosts, Identity: model.Identity}, cwd, model.Deploy.Version, "", model.Deploy.JSON, out, errOut)
+	}
+	if strings.HasPrefix(ctx.Command(), "rollback") {
+		cwd, err := os.Getwd()
+		if err != nil {
+			return err
+		}
+		return client.RunRollback(client.Config{Target: model.Target, KnownHosts: model.KnownHosts, Identity: model.Identity}, cwd, model.Rollback.JSON, out, errOut)
 	}
 	if action, ok := historyCommand(&model, ctx.Command()); ok {
 		cwd, err := os.Getwd()
@@ -180,6 +191,8 @@ func commandInfo(c *CLI, command string) (string, string, any, bool) {
 		return "version.create", "", protocol.VersionCreateArgs{Message: c.Version.Create.Message}, c.Version.Create.JSON
 	case strings.HasPrefix(command, "deploy"):
 		return "deploy", "", protocol.DeployArgs{Version: c.Deploy.Version}, c.Deploy.JSON
+	case strings.HasPrefix(command, "rollback"):
+		return "rollback", "", protocol.RollbackArgs{}, c.Rollback.JSON
 	case strings.HasPrefix(command, "operation inspect"):
 		return "operation.inspect", "", protocol.OperationInspectArgs{Operation: c.Operation.Inspect.Operation}, c.Operation.Inspect.JSON
 	case strings.HasPrefix(command, "version list"):
