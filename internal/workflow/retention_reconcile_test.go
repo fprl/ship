@@ -53,11 +53,14 @@ func TestEnforceRetentionPrunesOldVersionsAndRetainsReferencedImage(t *testing.T
 	for n := 1; n <= 5; n++ {
 		id := "v_" + string(rune('0'+n))
 		digest := "sha256:" + strings.Repeat(string(rune('a'+n)), 64)
-		if n == 2 {
+		if n == 1 {
 			digest = "sha256:" + strings.Repeat("f", 64)
 		}
 		if n == 3 {
 			digest = "sha256:" + strings.Repeat("b", 64)
+		}
+		if n == 5 {
+			digest = "sha256:" + strings.Repeat("d", 64)
 		}
 		if n == 2 {
 			// v_2 is supplied by deployFixture.
@@ -72,10 +75,14 @@ func TestEnforceRetentionPrunesOldVersionsAndRetainsReferencedImage(t *testing.T
 	d4 := testDeployment(t, root, "d_4", "v_4", "", time.Now().UTC())
 	d5 := testDeployment(t, root, "d_5", "v_5", d4.ID, time.Now().UTC())
 	removedImages := []string{}
+	var imageListArgs []string
 	oldPodman := PodmanRun
 	t.Cleanup(func() { PodmanRun = oldPodman })
-	PodmanRun = func(_ context.Context, args ...string) ([]byte, error) {
-		if len(args) == 2 && args[0] == "images" {
+	oldRuntimePodman := shipruntime.PodmanRun
+	t.Cleanup(func() { shipruntime.PodmanRun = oldRuntimePodman })
+	fakePodman := func(_ context.Context, args ...string) ([]byte, error) {
+		if len(args) > 0 && args[0] == "images" {
+			imageListArgs = append([]string(nil), args...)
 			return []byte(strings.Repeat("b", 64) + "\n" + strings.Repeat("f", 64) + "\n"), nil
 		}
 		if len(args) == 2 && args[0] == "rmi" {
@@ -83,12 +90,17 @@ func TestEnforceRetentionPrunesOldVersionsAndRetainsReferencedImage(t *testing.T
 		}
 		return nil, nil
 	}
+	PodmanRun = fakePodman
+	shipruntime.PodmanRun = fakePodman
 	old := saveWorkflowHooks()
 	t.Cleanup(func() { restoreWorkflowHooks(old) })
 	FindManaged = func(string) ([]shipruntime.ManagedContainer, error) { return nil, nil }
 
 	if err := EnforceRetention(root, records.App{ID: "a_shop"}, manifest.BoxConfig{RetentionVersions: 3, RetentionParentsFor: time.Hour}, d5); err != nil {
 		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(imageListArgs, []string{"images", "-q", "--no-trunc"}) {
+		t.Fatalf("image listing argv = %#v", imageListArgs)
 	}
 	for _, id := range []string{"v_3", "v_4", "v_5"} {
 		if _, err := os.Stat(filepath.Join(root, "apps", "a_shop", "versions", id)); err != nil {
@@ -100,8 +112,11 @@ func TestEnforceRetentionPrunesOldVersionsAndRetainsReferencedImage(t *testing.T
 			t.Fatalf("pruned Version %s still exists, err=%v", id, err)
 		}
 	}
-	if v2.ImageDigest == "" || contains(removedImages, v2.ImageDigest) {
-		t.Fatalf("retained image was removed: retained=%s removed=%v", v2.ImageDigest, removedImages)
+	if v2.ImageDigest == "" || contains(removedImages, "sha256:"+strings.Repeat("b", 64)) {
+		t.Fatalf("retained image was removed: removed=%v", removedImages)
+	}
+	if !contains(removedImages, "sha256:"+strings.Repeat("f", 64)) {
+		t.Fatalf("orphan image was not removed: removed=%v", removedImages)
 	}
 }
 

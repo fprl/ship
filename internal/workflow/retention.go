@@ -125,7 +125,7 @@ func EnforceRetention(root string, app records.App, box manifest.BoxConfig, curr
 		}
 	}
 	if len(removedDigests) != 0 {
-		imageOutput, err := PodmanRun(context.Background(), "images", "-q")
+		imageOutput, err := PodmanRun(context.Background(), "images", "-q", "--no-trunc")
 		if err != nil {
 			failures = append(failures, fmt.Sprintf("list images: %v", err))
 		} else {
