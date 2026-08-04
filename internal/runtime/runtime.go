@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os/exec"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -99,8 +100,16 @@ func CreateProcessContainer(v records.Version, processName string) (string, erro
 		"--label", "ship.version=" + v.ID,
 		"--label", "ship.process=" + processName,
 		"--label", "ship.spec=" + v.SpecDigest,
-		"--userns=auto",
 	}
+	keys := make([]string, 0, len(v.Vars))
+	for key := range v.Vars {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		args = append(args, "--env", key+"="+v.Vars[key])
+	}
+	args = append(args, "--userns=auto")
 	if v.Process.Limits != nil {
 		if v.Process.Limits.Memory != "" {
 			args = append(args, "--memory", v.Process.Limits.Memory)
@@ -146,18 +155,6 @@ func ImageExists(digest string) bool {
 	}
 	_, err = PodmanRun(context.Background(), "image", "exists", digest)
 	return err == nil
-}
-
-// RemoveImage removes one immutable image by its canonical digest.
-func RemoveImage(digest string) error {
-	digest, err := NormalizeImageDigest(digest)
-	if err != nil {
-		return err
-	}
-	if _, err := PodmanRun(context.Background(), "rmi", digest); err != nil {
-		return fmt.Errorf("podman rmi: %w", err)
-	}
-	return nil
 }
 
 // ObservedPort reads the ephemeral loopback host port immediately from Podman.

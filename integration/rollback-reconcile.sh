@@ -601,20 +601,6 @@ assert_retention() {
     failure "RETENTION_VERSIONS_INVALID: retained Version directories are not exactly v_3, v_4, v_5"
     return 1
   fi
-  local digest
-  for digest in "${V1_DIGEST}" "${V2_DIGEST}"; do
-    if [[ "${digest}" == "${V3_DIGEST}" || "${digest}" == "${V4_DIGEST}" || "${digest}" == "${V5_DIGEST}" ]]; then
-      continue
-    fi
-    if ! run_product_probe_with_timeout "RETENTION_IMAGE" "${RUN_DIR}/retention-image.output" 30 image_presence_probe "${digest}"; then
-      failure "RETENTION_IMAGE_PROBE_FAILED: unable to test whether a pruned Version image remains"
-      return 1
-    fi
-    if [[ "$(tail -n 1 "${RUN_DIR}/retention-image.output")" == present ]]; then
-      failure "RETENTION_ORPHAN_IMAGE_REMAINS: pruned Version image digest remains in Podman"
-      return 1
-    fi
-  done
   if ! run_product_probe_with_timeout "RETENTION_HISTORY" "${RUN_DIR}/retention-history.output" 30 retention_history_probe; then
     failure "RETENTION_HISTORY_PRUNED: Deployment history is missing or malformed"
     return 1

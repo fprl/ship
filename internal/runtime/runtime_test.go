@@ -26,12 +26,13 @@ func TestCreateProcessContainerAssemblesPodmanArgv(t *testing.T) {
 		return nil, nil
 	}
 	v := testVersion("shell")
+	v.Vars = map[string]string{"Z_LAST": "3", "A_FIRST": "1", "MIDDLE": "2"}
 	v.Process.Limits = &records.ProcessLimits{Memory: "256m", CPU: 1.5}
 	got, err := CreateProcessContainer(v, "web")
 	if err != nil || got != "cid" {
 		t.Fatalf("create = %q, %v", got, err)
 	}
-	want := []string{"create", "--name", "ship-a_slice-v_3-web", "--label", "ship.managed=true", "--label", "ship.app=a_slice", "--label", "ship.version=v_3", "--label", "ship.process=web", "--label", "ship.spec=spec", "--userns=auto", "--memory", "256m", "--cpus", "1.5", "-p", "127.0.0.1::8080", "--restart", "always", "sha256:" + strings.Repeat("a", 64), "--", "/bin/sh", "-c", "exec app"}
+	want := []string{"create", "--name", "ship-a_slice-v_3-web", "--label", "ship.managed=true", "--label", "ship.app=a_slice", "--label", "ship.version=v_3", "--label", "ship.process=web", "--label", "ship.spec=spec", "--env", "A_FIRST=1", "--env", "MIDDLE=2", "--env", "Z_LAST=3", "--userns=auto", "--memory", "256m", "--cpus", "1.5", "-p", "127.0.0.1::8080", "--restart", "always", "sha256:" + strings.Repeat("a", 64), "--", "/bin/sh", "-c", "exec app"}
 	if !reflect.DeepEqual(calls[0], want) {
 		t.Fatalf("argv = %#v\nwant %#v", calls[0], want)
 	}

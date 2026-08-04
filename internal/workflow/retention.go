@@ -1,9 +1,7 @@
 package workflow
 
 import (
-	"context"
 	"fmt"
-	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,26 +9,7 @@ import (
 
 	"ship/internal/manifest"
 	"ship/internal/records"
-	"ship/internal/runtime"
 )
-
-// PodmanRun is the workflow's injectable image-management boundary. Container
-// lifecycle and observation remain owned by runtime; retention only needs the
-// existing Podman command seam for image removal.
-var PodmanRun = func(ctx context.Context, args ...string) ([]byte, error) {
-	return runtime.PodmanRun(ctx, args...)
-}
-
-var RemoveImage = func(digest string) error {
-	digest, err := runtime.NormalizeImageDigest(digest)
-	if err != nil {
-		return err
-	}
-	if _, err := PodmanRun(context.Background(), "rmi", digest); err != nil {
-		return fmt.Errorf("podman rmi: %w", err)
-	}
-	return nil
-}
 
 var removeVersionDirectory = os.RemoveAll
 
@@ -95,7 +74,6 @@ func EnforceRetention(root string, app records.App, box manifest.BoxConfig, curr
 		keep[versionID] = true
 	}
 
-	removedDigests := map[string]bool{}
 	for _, version := range versions {
 		if keep[version.ID] {
 			continue
@@ -105,60 +83,9 @@ func EnforceRetention(root string, app records.App, box manifest.BoxConfig, curr
 			failures = append(failures, fmt.Sprintf("prune Version %s: %v", version.ID, err))
 			continue
 		}
-		digest, normalizeErr := runtime.NormalizeImageDigest(version.ImageDigest)
-		if normalizeErr != nil {
-			failures = append(failures, fmt.Sprintf("pruned Version %s has invalid image: %v", version.ID, normalizeErr))
-			continue
-		}
-		removedDigests[digest] = true
-	}
-
-	retainedDigests := map[string]bool{}
-	for _, version := range versions {
-		if keep[version.ID] {
-			digest, normalizeErr := runtime.NormalizeImageDigest(version.ImageDigest)
-			if normalizeErr != nil {
-				failures = append(failures, fmt.Sprintf("retained Version %s has invalid image: %v", version.ID, normalizeErr))
-				continue
-			}
-			retainedDigests[digest] = true
-		}
-	}
-	if len(removedDigests) != 0 {
-		imageOutput, err := PodmanRun(context.Background(), "images", "-q", "--no-trunc")
-		if err != nil {
-			failures = append(failures, fmt.Sprintf("list images: %v", err))
-		} else {
-			for _, line := range strings.Split(string(imageOutput), "\n") {
-				imageID := strings.TrimSpace(line)
-				if imageID == "" {
-					continue
-				}
-				digest, normalizeErr := runtime.NormalizeImageDigest(imageID)
-				if normalizeErr != nil {
-					failures = append(failures, fmt.Sprintf("podman image listing has invalid image %q: %v", imageID, normalizeErr))
-					continue
-				}
-				if !removedDigests[digest] || retainedDigests[digest] {
-					continue
-				}
-				if err := RemoveImage(digest); err != nil {
-					if isImageInUseError(err) {
-						log.Printf("ship retention: image remains in use App=%s digest=%s: %v", app.ID, digest, err)
-						continue
-					}
-					failures = append(failures, fmt.Sprintf("remove image %s: %v", digest, err))
-				}
-			}
-		}
 	}
 	if len(failures) != 0 {
 		return fmt.Errorf("retention incomplete: %s", strings.Join(failures, "; "))
 	}
 	return nil
-}
-
-func isImageInUseError(err error) bool {
-	message := strings.ToLower(err.Error())
-	return strings.Contains(message, "in use") || strings.Contains(message, "being used") || strings.Contains(message, "used by")
 }
