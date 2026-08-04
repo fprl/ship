@@ -1,0 +1,209 @@
+// Package protocol implements Ship's versioned gateway framing.
+package protocol
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"unicode/utf8"
+)
+
+const (
+	Version        = 1
+	MaxHeaderBytes = 64 * 1024
+)
+
+const (
+	CodeUnsupported       = "unsupported"
+	CodeProtocolViolation = "protocol_violation"
+	CodeNotImplemented    = "not_implemented"
+)
+
+// Request is the strict JSON header. Args is decoded into an action-specific
+// type by DecodeArgs; it is never interpreted as an untyped JSON object.
+type Request struct {
+	Protocol      int             `json:"protocol"`
+	RequestID     string          `json:"request_id"`
+	Action        string          `json:"action"`
+	App           string          `json:"app"`
+	Args          json.RawMessage `json:"args"`
+	BodyKind      string          `json:"body_kind"`
+	BodyBytes     int64           `json:"body_bytes"`
+	BodySHA256    string          `json:"body_sha256"`
+	ClientVersion string          `json:"client_version"`
+	parsedArgs    ActionArgs
+}
+
+type AppCreateArgs struct {
+	Name string `json:"name"`
+}
+type AppInspectArgs struct {
+	Name string `json:"name"`
+}
+type VersionCreateArgs struct{}
+type DeployArgs struct {
+	Version string `json:"version,omitempty"`
+}
+type OperationInspectArgs struct {
+	Operation string `json:"operation"`
+}
+
+type ActionArgs interface{ actionArgs() }
+
+func (*AppCreateArgs) actionArgs()        {}
+func (*AppInspectArgs) actionArgs()       {}
+func (*VersionCreateArgs) actionArgs()    {}
+func (*DeployArgs) actionArgs()           {}
+func (*OperationInspectArgs) actionArgs() {}
+
+func (r Request) TypedArgs() ActionArgs { return r.parsedArgs }
+
+// Result is the typed result used by this walking skeleton.
+type Result struct {
+	Action string `json:"action"`
+	Status string `json:"status"`
+}
+
+// Error is the product-wide safe error envelope. Details are deliberately
+// limited to safe, typed fields in this increment.
+type Error struct {
+	Code    string        `json:"code"`
+	Message string        `json:"message"`
+	Details *ErrorDetails `json:"details,omitempty"`
+}
+
+type ErrorDetails struct {
+	Action string `json:"action,omitempty"`
+}
+
+func (e *Error) Error() string {
+	if e == nil {
+		return ""
+	}
+	return e.Code + ": " + e.Message
+}
+
+type Response struct {
+	Protocol  int     `json:"protocol"`
+	RequestID string  `json:"request_id"`
+	OK        bool    `json:"ok"`
+	Result    *Result `json:"result,omitempty"`
+	Error     *Error  `json:"error,omitempty"`
+}
+
+func NewNotImplemented(requestID, action string) Response {
+	return Response{Protocol: Version, RequestID: requestID, Error: &Error{
+		Code: CodeNotImplemented, Message: "this command is not implemented yet",
+		Details: &ErrorDetails{Action: action},
+	}}
+}
+
+func (r Response) MarshalJSON() ([]byte, error) {
+	type alias Response
+	if r.Protocol != Version || r.RequestID == "" || (r.OK && r.Error != nil) || (!r.OK && r.Error == nil) || (r.OK && r.Result == nil) || (!r.OK && r.Result != nil) {
+		return nil, errors.New("invalid response envelope")
+	}
+	return json.Marshal(alias(r))
+}
+
+// DecodeRequest validates the header, decodes action arguments strictly, and
+// returns the exact body bytes declared by the header.
+func DecodeRequest(data []byte) (Request, []byte, error) {
+	lineEnd := bytes.IndexByte(data, '\n')
+	if lineEnd < 0 || lineEnd+1 > MaxHeaderBytes {
+		return Request{}, nil, protocolError("header must be one bounded JSON line")
+	}
+	line := data[:lineEnd]
+	if len(line) > MaxHeaderBytes || !utf8.Valid(line) {
+		return Request{}, nil, protocolError("invalid or oversized header")
+	}
+	var req Request
+	if err := decodeStrict(line, &req); err != nil {
+		return Request{}, nil, protocolError("invalid request header: %v", err)
+	}
+	if err := req.validate(); err != nil {
+		return Request{}, nil, err
+	}
+	if err := req.DecodeArgs(); err != nil {
+		return Request{}, nil, err
+	}
+	if int64(len(data)-lineEnd-1) != req.BodyBytes {
+		return Request{}, nil, protocolError("body length does not match body_bytes")
+	}
+	body := data[lineEnd+1:]
+	hash := sha256.Sum256(body)
+	if hex.EncodeToString(hash[:]) != req.BodySHA256 {
+		return Request{}, nil, protocolError("body sha256 does not match body_sha256")
+	}
+	return req, body, nil
+}
+
+func (r Request) validate() error {
+	if r.Protocol != Version || r.RequestID == "" || r.Action == "" || r.BodyBytes < 0 || r.BodySHA256 == "" || r.ClientVersion == "" {
+		return protocolError("invalid request envelope")
+	}
+	if len(r.BodySHA256) != sha256.Size*2 || strings.ToLower(r.BodySHA256) != r.BodySHA256 {
+		return protocolError("invalid body_sha256")
+	}
+	if _, err := hex.DecodeString(r.BodySHA256); err != nil {
+		return protocolError("invalid body_sha256")
+	}
+	return nil
+}
+
+func (r *Request) DecodeArgs() error {
+	var target ActionArgs
+	switch r.Action {
+	case "app.create":
+		target = &AppCreateArgs{}
+	case "app.inspect":
+		target = &AppInspectArgs{}
+	case "version.create":
+		target = &VersionCreateArgs{}
+	case "deploy":
+		target = &DeployArgs{}
+	case "operation.inspect":
+		target = &OperationInspectArgs{}
+	default:
+		return &Error{Code: CodeUnsupported, Message: "action is not supported"}
+	}
+	if len(r.Args) == 0 {
+		return protocolError("args is required")
+	}
+	if err := decodeStrict(r.Args, target); err != nil {
+		return protocolError("invalid action arguments: %v", err)
+	}
+	r.parsedArgs = target
+	return nil
+}
+
+func EncodeResponse(w io.Writer, response Response) error {
+	data, err := response.MarshalJSON()
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(w, "%s\n", data)
+	return err
+}
+
+func decodeStrict(data []byte, dst any) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	var extra json.RawMessage
+	if err := dec.Decode(&extra); err != io.EOF {
+		return errors.New("trailing JSON input")
+	}
+	return nil
+}
+
+func protocolError(message string, args ...any) error {
+	return &Error{Code: CodeProtocolViolation, Message: fmt.Sprintf(message, args...)}
+}
