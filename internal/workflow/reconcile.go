@@ -104,7 +104,7 @@ func reconcileApp(root string, app records.App, box manifest.BoxConfig) {
 	}
 
 	if currentContainer == "" {
-		currentContainer, err = CreateProcessContainer(version, version.Process.Name)
+		currentContainer, err = createProcessContainer(version)
 		if err != nil {
 			logReconcileDegraded(app.ID, "current execution could not be created", err)
 		}

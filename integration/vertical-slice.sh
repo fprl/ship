@@ -142,7 +142,10 @@ run_slice_deploy() {
   fi
   DEPLOYMENT_RECORD="${RUN_DIR}/deployment-1.json"
 
-  container_ids="$(ssh_proof podman ps --filter label=ship.managed=true --filter label=ship.app=a_slice --format '{{.ID}}')"
+  container_ids="$(ssh_proof_script <<'EOF'
+podman ps --filter label=ship.managed=true --filter label=ship.app=a_slice --format '{{.ID}}'
+EOF
+)"
   _containers=()
   while IFS= read -r _container; do
     [[ -n "${_container}" ]] && _containers[${#_containers[@]}]="${_container}"
@@ -160,7 +163,7 @@ run_slice_deploy() {
     failure "RUN_SLICE_CONTAINER_IDENTITY_INVALID: running container labels disagree with the Version"; return 1
   fi
 
-  if ! active_http="$(ssh_proof bash -s <<'EOF'
+  if ! active_http="$(ssh_proof_script <<'EOF'
 curl --fail --silent --show-error --unix-socket /run/caddy/admin.sock http://localhost/config/apps/http -H 'Host: localhost'
 EOF
 )"; then
@@ -220,7 +223,7 @@ verify_invariants() {
     failure "VERIFY_INVARIANTS_HISTORY_MUTATED: d_1 changed after d_2 deployment"; return 1
   fi
   if ! production_curl "VERIFY_INVARIANTS_PRODUCTION"; then return 1; fi
-  if ! active_http="$(ssh_proof bash -s <<'EOF'
+  if ! active_http="$(ssh_proof_script <<'EOF'
 curl --fail --silent --show-error --unix-socket /run/caddy/admin.sock http://localhost/config/apps/http -H 'Host: localhost'
 EOF
 )"; then
@@ -261,7 +264,7 @@ verify_unhealthy_candidate() {
     failure "VERIFY_UNHEALTHY_CURRENT_PRESTATE_INVALID: expected pre-state current ref d_2"
     return 1
   fi
-  if ! ssh_proof bash -s <<'EOF' >"${RUN_DIR}/unhealthy-caddy-before"
+  if ! ssh_proof_script <<'EOF' >"${RUN_DIR}/unhealthy-caddy-before"
 curl --fail --silent --show-error --unix-socket /run/caddy/admin.sock http://localhost/config/apps/http -H 'Host: localhost'
 EOF
   then
@@ -308,7 +311,10 @@ EOF
       failure "VERIFY_UNHEALTHY_VERSION_ID_INVALID: failed result contained an invalid Version ID"
       return 1
     fi
-    if [[ -n "$(ssh_proof podman ps -aq --filter "label=ship.version=${failed_version_id}")" ]]; then
+    if [[ -n "$(ssh_proof_script "${failed_version_id}" <<'EOF'
+podman ps -aq --filter "label=ship.version=$1"
+EOF
+)" ]]; then
       failure "VERIFY_UNHEALTHY_CANDIDATE_REMAINS: failed candidate container still exists"
       return 1
     fi
@@ -316,7 +322,10 @@ EOF
     failure "VERIFY_UNHEALTHY_VERSION_ID_INVALID: failed result did not contain a Version ID"
     return 1
   fi
-  if [[ -z "$(ssh_proof podman ps -q --filter label=ship.managed=true --filter "label=ship.version=${VERSION_ID_2}")" ]]; then
+  if [[ -z "$(ssh_proof_script "${VERSION_ID_2}" <<'EOF'
+podman ps -q --filter label=ship.managed=true --filter "label=ship.version=$1"
+EOF
+)" ]]; then
     failure "VERIFY_UNHEALTHY_FALLBACK_CONTAINER_INVALID: no running container carries the current production version"
     return 1
   fi
@@ -329,7 +338,7 @@ EOF
     failure "VERIFY_UNHEALTHY_DEPLOYMENT_RECORD_PUBLISHED: unhealthy candidate published d_3"
     return 1
   fi
-  if ! active_http="$(ssh_proof bash -s <<'EOF'
+  if ! active_http="$(ssh_proof_script <<'EOF'
 curl --fail --silent --show-error --unix-socket /run/caddy/admin.sock http://localhost/config/apps/http -H 'Host: localhost'
 EOF
 )"; then

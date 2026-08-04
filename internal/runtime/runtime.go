@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"os/exec"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -34,6 +35,26 @@ var (
 var PodmanRun = defaultPodmanRun
 
 var errNotRunning = errors.New("container is not running")
+
+// ErrInvalidImageDigest identifies an image reference that is not an
+// immutable sha256 digest.
+var ErrInvalidImageDigest = errors.New("invalid image digest")
+
+var imageDigestPattern = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
+
+// NormalizeImageDigest accepts Podman's bare image ID and the OCI-style
+// sha256-prefixed form, returning the one form used at every Podman image
+// boundary.
+func NormalizeImageDigest(reference string) (string, error) {
+	reference = strings.TrimSpace(reference)
+	if strings.HasPrefix(reference, "sha256:") {
+		reference = strings.TrimPrefix(reference, "sha256:")
+	}
+	if !imageDigestPattern.MatchString(reference) {
+		return "", fmt.Errorf("%w: %q", ErrInvalidImageDigest, reference)
+	}
+	return "sha256:" + strings.ToLower(reference), nil
+}
 
 // UnhealthyError is returned when a candidate cannot pass its readiness gate.
 type UnhealthyError struct {
@@ -67,6 +88,10 @@ func CreateProcessContainer(v records.Version, processName string) (string, erro
 	if processName == "" || processName != v.Process.Name {
 		return "", errors.New("process name does not match Version")
 	}
+	digest, err := NormalizeImageDigest(v.ImageDigest)
+	if err != nil {
+		return "", err
+	}
 	name := ContainerName(v, processName)
 	args := []string{"create", "--name", name,
 		"--label", "ship.managed=true",
@@ -85,7 +110,7 @@ func CreateProcessContainer(v records.Version, processName string) (string, erro
 		}
 	}
 	args = append(args, "-p", fmt.Sprintf("127.0.0.1::%d", v.Process.Port),
-		"--restart", "always", v.ImageDigest)
+		"--restart", "always", digest)
 	switch v.Process.CommandForm {
 	case "none":
 	case "shell":
@@ -115,11 +140,24 @@ func CreateProcessContainer(v records.Version, processName string) (string, erro
 
 // ImageExists reports whether Podman can resolve an image digest.
 func ImageExists(digest string) bool {
-	if digest == "" {
+	digest, err := NormalizeImageDigest(digest)
+	if err != nil {
 		return false
 	}
-	_, err := PodmanRun(context.Background(), "image", "exists", digest)
+	_, err = PodmanRun(context.Background(), "image", "exists", digest)
 	return err == nil
+}
+
+// RemoveImage removes one immutable image by its canonical digest.
+func RemoveImage(digest string) error {
+	digest, err := NormalizeImageDigest(digest)
+	if err != nil {
+		return err
+	}
+	if _, err := PodmanRun(context.Background(), "rmi", digest); err != nil {
+		return fmt.Errorf("podman rmi: %w", err)
+	}
+	return nil
 }
 
 // ObservedPort reads the ephemeral loopback host port immediately from Podman.

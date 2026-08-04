@@ -218,7 +218,7 @@ func candidate(v records.Version, currentVersion string) (string, bool, error) {
 			return name, false, nil
 		}
 	}
-	name, err := CreateProcessContainer(v, v.Process.Name)
+	name, err := createProcessContainer(v)
 	if err != nil {
 		return "", true, err
 	}
@@ -230,6 +230,12 @@ func candidate(v records.Version, currentVersion string) (string, bool, error) {
 		return name, true, err
 	}
 	return name, true, nil
+}
+
+// createProcessContainer is the one workflow path used by both deployment
+// candidates and reconcile repairs. The runtime function owns Podman argv.
+func createProcessContainer(v records.Version) (string, error) {
+	return CreateProcessContainer(v, v.Process.Name)
 }
 
 func exactIdentity(item runtime.ManagedContainer, v records.Version) bool {

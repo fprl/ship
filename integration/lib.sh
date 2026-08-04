@@ -56,6 +56,14 @@ ssh_product() {
     "${SHIP_TARGET}" "$@"
 }
 
+ssh_proof_script() {
+  ssh_proof bash -s -- "$@"
+}
+
+ssh_product_script() {
+  ssh_product bash -s -- "$@"
+}
+
 run_product_probe() {
   run_product_probe_with_timeout "$1" "$2" 30 "${@:3}"
 }
@@ -114,7 +122,19 @@ capture_diagnostics() {
     >"${artifact_dir}/journals.txt" 2>&1 || true
   ssh_proof journalctl --no-pager -n 200 -u caddy.service \
     >"${artifact_dir}/caddy-journal-tail.txt" 2>&1 || true
-  ssh_proof 'journal="$(journalctl --no-pager -n 300 -u '\''ship-op-*'\'' 2>/dev/null || true)"; if [[ -n "${journal}" ]]; then printf "%s\n" "${journal}"; else operation_id="$(find /var/lib/ship/operations -mindepth 1 -maxdepth 1 -type d -printf "%T@ %f\n" 2>/dev/null | sort -nr | grep -o '\''op_[^ ]*'\'' | head -n 1)"; if [[ -n "${operation_id}" ]]; then journalctl --no-pager -n 300 -u "ship-op-${operation_id}.service"; else echo "no ship-op operation found"; fi; fi' \
+  ssh_proof_script <<'EOF' \
+    journal="$(journalctl --no-pager -n 300 -u 'ship-op-*' 2>/dev/null || true)"
+    if [[ -n "${journal}" ]]; then
+      printf "%s\n" "${journal}"
+    else
+      operation_id="$(find /var/lib/ship/operations -mindepth 1 -maxdepth 1 -type d -printf "%T@ %f\n" 2>/dev/null | sort -nr | grep -o 'op_[^ ]*' | head -n 1)"
+      if [[ -n "${operation_id}" ]]; then
+        journalctl --no-pager -n 300 -u "ship-op-${operation_id}.service"
+      else
+        echo "no ship-op operation found"
+      fi
+    fi
+EOF
     >"${artifact_dir}/latest-ship-op-journal.txt" 2>&1 || true
   ssh_proof podman ps --all --no-trunc \
     >"${artifact_dir}/podman-ps.txt" 2>&1 || true
@@ -124,9 +144,11 @@ capture_diagnostics() {
   ssh_proof journalctl --no-pager -n 100 -u sshd -u ssh -t sshd \
     | sed -E 's/(ssh-(rsa|ed25519)|ecdsa-[^[:space:]]+|SHA256:[A-Za-z0-9+/=]+|[A-Za-z0-9+/]{30,}={0,2})/[REDACTED]/g' \
     >"${artifact_dir}/sshd-auth-journal.txt" 2>&1 || true
-  ssh_proof 'sshd -T | grep -i authorizedkeysfile' \
+  ssh_proof_script <<'EOF' \
     >"${artifact_dir}/sshd-authorized-keys.txt" 2>&1 || true
-  ssh_proof bash -s <<'EOF' \
+sshd -T | grep -i authorizedkeysfile
+EOF
+  ssh_proof_script <<'EOF' \
     | sed -E 's/("(password|secret|token|private_key|bearer)"[[:space:]]*:[[:space:]]*")[^"]*/\1[REDACTED]/Ig' \
     >"${artifact_dir}/caddy-http-config.json" 2>&1 || true
     curl --fail --silent --show-error --unix-socket /run/caddy/admin.sock http://localhost/config/apps/http -H 'Host: localhost'
@@ -203,7 +225,9 @@ refusal_gate() {
 }
 
 pre_clean() {
-  if ! ssh_proof 'podman ps -aq --filter label=ship.managed=true | xargs -r podman rm -f'; then
+  if ! ssh_proof_script <<'EOF'; then
+podman ps -aq --filter label=ship.managed=true | xargs -r podman rm -f
+EOF
     failure "PRE_CLEAN_FAILED: unable to remove Ship-managed containers"
     return 1
   fi
@@ -211,12 +235,14 @@ pre_clean() {
     failure "PRE_CLEAN_FAILED: unable to remove Ship-owned proof state"
     return 1
   fi
-  if ! ssh_proof 'systemctl daemon-reload && systemctl restart caddy.service'; then
+  if ! ssh_proof_script <<'EOF'; then
+systemctl daemon-reload && systemctl restart caddy.service
+EOF
     failure "PRE_CLEAN_CADDY_RESTORE_FAILED: unable to restore and restart stock Caddy configuration"
     return 1
   fi
   local sshd_status
-  if ssh_proof 'set -eu
+  if ssh_proof_script <<'EOF'
 if sshd -t; then
   :
 else
@@ -228,7 +254,9 @@ elif systemctl cat sshd.service >/dev/null 2>&1; then
   systemctl reload sshd
 else
   exit 43
-fi'; then
+fi
+EOF
+  then
     :
   else
     sshd_status=$?
@@ -260,16 +288,30 @@ install_box_artifacts() {
     failure "INSTALL_BOX_COPY_FAILED: unable to copy the box binary"
     return 1
   fi
-  if ! ssh_proof 'chown root:root /usr/local/bin/ship && chmod 0755 /usr/local/bin/ship && mkdir -p /etc/ship /var/lib/ship && chown root:root /etc/ship /var/lib/ship && chmod 0700 /etc/ship /var/lib/ship'; then
+  if ! ssh_proof_script <<'EOF'; then
+chown root:root /usr/local/bin/ship && chmod 0755 /usr/local/bin/ship && mkdir -p /etc/ship /var/lib/ship && chown root:root /etc/ship /var/lib/ship && chmod 0700 /etc/ship /var/lib/ship
+EOF
     failure "INSTALL_BOX_PERMISSIONS_FAILED: unable to install Ship directories"
     return 1
   fi
-  if ! ssh_proof 'umask 077; printf "%s\n" "storage_root = \"/var/lib/ship\"" "domain = \"push.romanolosada.com\"" "" "# retention defaults apply; per-test values are set by a later wave" "" "[edge]" "admin_socket = \"/run/caddy/admin.sock\"" > /etc/ship/box.toml && chown root:root /etc/ship/box.toml && chmod 0600 /etc/ship/box.toml'; then
+  if ! ssh_proof_script <<'EOF'; then
+umask 077
+cat > /etc/ship/box.toml <<'CONFIG'
+storage_root = "/var/lib/ship"
+domain = "push.romanolosada.com"
+
+# retention defaults apply; per-test values are set by a later wave
+
+[edge]
+admin_socket = "/run/caddy/admin.sock"
+CONFIG
+chown root:root /etc/ship/box.toml && chmod 0600 /etc/ship/box.toml
+EOF
     failure "INSTALL_BOX_CONFIG_FAILED: unable to install /etc/ship/box.toml"
     return 1
   fi
 
-  if ! ssh_proof bash -s <<'EOF'
+  if ! ssh_proof_script <<'EOF'
 set -euo pipefail
     install -d -m 0755 /etc/systemd/system/caddy.service.d
     install -d -m 0700 /run/caddy
@@ -304,7 +346,7 @@ EOF
     return 1
   fi
 
-  if ssh_proof "set -eu
+  if ssh_proof_script <<EOF
 mkdir -p /etc/ssh/sshd_config.d
 printf '%s\\n' 'AuthorizedKeysFile .ssh/authorized_keys .ssh/authorized_keys2 /etc/ship/authorized_keys' > '${SSHD_SHIP_FRAGMENT}'
 chmod 0644 '${SSHD_SHIP_FRAGMENT}'
@@ -320,7 +362,9 @@ elif systemctl cat sshd.service >/dev/null 2>&1; then
   systemctl reload sshd
 else
   exit 43
-fi"; then
+fi
+EOF
+  then
     :
   else
     sshd_status=$?
@@ -384,14 +428,14 @@ configure_forced_key() {
     return 1
   fi
   if ! run_product_probe "CONFIGURE_RESTRICT_COMMAND" "${RUN_DIR}/restrict-output" \
-    ssh_product 'touch /root/ship-escape-marker'; then
+    ssh_product touch /root/ship-escape-marker; then
     return 1
   fi
   if ! grep -Fq '"protocol":1' "${RUN_DIR}/restrict-output"; then
     failure "CONFIGURE_RESTRICT_COMMAND_NOT_CAPTURED: arbitrary command did not return a protocol envelope"
     return 1
   fi
-  if ! ssh_proof test '!' -e /root/ship-escape-marker >/dev/null 2>&1; then
+  if ! ssh_proof test ! -e /root/ship-escape-marker >/dev/null 2>&1; then
     failure "CONFIGURE_RESTRICT_COMMAND_ESCAPED: product key must not execute arbitrary commands; arbitrary command created the escape marker"
     return 1
   fi

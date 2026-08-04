@@ -75,6 +75,9 @@ func TestEnforceRetentionPrunesOldVersionsAndRetainsReferencedImage(t *testing.T
 	oldPodman := PodmanRun
 	t.Cleanup(func() { PodmanRun = oldPodman })
 	PodmanRun = func(_ context.Context, args ...string) ([]byte, error) {
+		if len(args) == 2 && args[0] == "images" {
+			return []byte(strings.Repeat("b", 64) + "\n" + strings.Repeat("f", 64) + "\n"), nil
+		}
 		if len(args) == 2 && args[0] == "rmi" {
 			removedImages = append(removedImages, args[1])
 		}
@@ -99,6 +102,37 @@ func TestEnforceRetentionPrunesOldVersionsAndRetainsReferencedImage(t *testing.T
 	}
 	if v2.ImageDigest == "" || contains(removedImages, v2.ImageDigest) {
 		t.Fatalf("retained image was removed: retained=%s removed=%v", v2.ImageDigest, removedImages)
+	}
+}
+
+func TestReconcileAndDeployUseIdenticalCreateArgv(t *testing.T) {
+	_, v, _ := deployFixture(t, false)
+	oldHooks := saveWorkflowHooks()
+	t.Cleanup(func() { restoreWorkflowHooks(oldHooks) })
+	FindManaged = func(string) ([]shipruntime.ManagedContainer, error) { return nil, nil }
+	ObservedPort = func(string, int) (int, error) { return 18080, nil }
+	ReadinessGate = func(records.Version, string, int) error { return nil }
+	oldPodman := shipruntime.PodmanRun
+	t.Cleanup(func() { shipruntime.PodmanRun = oldPodman })
+	var createArgv [][]string
+	shipruntime.PodmanRun = func(_ context.Context, args ...string) ([]byte, error) {
+		if len(args) > 0 && args[0] == "create" {
+			createArgv = append(createArgv, append([]string(nil), args...))
+			return []byte("container"), nil
+		}
+		return nil, nil
+	}
+
+	if _, _, err := candidate(v, ""); err != nil {
+		t.Fatal(err)
+	}
+	deployArgv := createArgv[0]
+	createArgv = nil
+	if _, err := createProcessContainer(v); err != nil {
+		t.Fatal(err)
+	}
+	if len(createArgv) != 1 || !reflect.DeepEqual(deployArgv, createArgv[0]) {
+		t.Fatalf("deploy argv = %#v, reconcile argv = %#v", deployArgv, createArgv)
 	}
 }
 

@@ -42,7 +42,7 @@ build_phase() {
 }
 
 pre_clean_slice2() {
-  if ! ssh_proof bash -s <<'EOF'
+  if ! ssh_proof_script <<'EOF'
 set -euo pipefail
 systemctl disable --now ship-reconcile.timer ship-routes.service ship-boot-barrier.service >/dev/null 2>&1 || true
 rm -f -- \
@@ -64,7 +64,7 @@ EOF
 }
 
 configure_retention() {
-  if ! ssh_proof bash -s <<'EOF'
+  if ! ssh_proof_script <<'EOF'
 set -euo pipefail
 umask 077
 cat > /etc/ship/box.toml <<'BOX_CONFIG'
@@ -88,7 +88,7 @@ EOF
 }
 
 install_reconcile_units() {
-  if ! ssh_proof bash -s <<'EOF'
+  if ! ssh_proof_script <<'EOF'
 set -euo pipefail
 install -d -m 0755 /etc/systemd/system/podman-restart.service.d /etc/systemd/system/caddy.service.d
 umask 022
@@ -99,6 +99,7 @@ Before=podman-restart.service caddy.service
 
 [Service]
 Type=oneshot
+KillMode=process
 ExecStart=/usr/local/bin/ship _reconcile
 
 [Install]
@@ -112,6 +113,7 @@ After=ship-boot-barrier.service caddy.service
 
 [Service]
 Type=oneshot
+KillMode=process
 ExecStart=/usr/local/bin/ship _reconcile
 
 [Install]
@@ -125,6 +127,7 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
+KillMode=process
 ExecStart=/usr/local/bin/ship _reconcile
 UNIT
 cat > /etc/systemd/system/ship-reconcile.timer <<'UNIT'
@@ -276,7 +279,7 @@ assert_marker() {
 }
 
 capture_managed_containers() {
-  ssh_proof bash -s <<'EOF'
+  ssh_proof_script <<'EOF'
 set -euo pipefail
 ids="$(podman ps --filter label=ship.managed=true --filter label=ship.app=a_slice --format '{{.ID}}')"
 if [[ -z "${ids}" ]]; then
@@ -335,8 +338,34 @@ wait_for_managed_versions() {
   return 1
 }
 
+post_reboot_containers_match() {
+  jq -e '
+    ([.[] | select(.status == "running")] | length) == 1 and
+    ([.[] | select(.status == "running")][0].version == "v_1") and
+    ([.[] | select(.version == "v_2")] | length) <= 1 and
+    all(.[];
+      (.version == "v_1" and .status == "running") or
+      (.version == "v_2" and .status != "running")
+    )
+  ' "${RUN_DIR}/$1.json" >/dev/null
+}
+
+wait_for_post_reboot_containers() {
+  local name="$1"
+  local deadline=$(( $(date +%s) + 180 ))
+  while (( $(date +%s) < deadline )); do
+    if run_product_probe_with_timeout "${name}_PROBE" "${RUN_DIR}/${name}.json" 30 capture_managed_containers 2>/dev/null && \
+      post_reboot_containers_match "${name}"; then
+      return 0
+    fi
+    sleep 3
+  done
+  failure "${name}_TIMEOUT: reconcile did not converge to one running v_1 container within 180 seconds"
+  return 1
+}
+
 active_caddy_config() {
-  ssh_proof bash -s <<'EOF'
+  ssh_proof_script <<'EOF'
 curl --fail --silent --show-error --unix-socket /run/caddy/admin.sock http://localhost/config/apps/http -H 'Host: localhost'
 EOF
 }
@@ -509,7 +538,7 @@ wait_for_proof_ssh() {
 }
 
 strict_state_probe() {
-  ssh_proof bash -s <<EOF
+  ssh_proof_script <<EOF
 set -euo pipefail
 [[ "\$(cat /var/lib/ship/apps/a_slice/current)" == d_3 ]]
 jq -e '.version == "v_1"' /var/lib/ship/apps/a_slice/deployments/d_3.json >/dev/null
@@ -559,7 +588,7 @@ assert_post_reboot() {
     failure "POST_REBOOT_ROUTES_FAILED: ship-routes.service did not report Result=success"
     return 1
   fi
-  if ! wait_for_managed_versions '["v_1","v_2"]' "POST_REBOOT_CONTAINERS"; then return 1; fi
+  if ! wait_for_post_reboot_containers "POST_REBOOT_CONTAINERS"; then return 1; fi
   if ! assert_marker rr-mark-1 "POST_REBOOT_SERVING" 180 wait_for_marker; then return 1; fi
   assert_route d_3 v_1 "POST_REBOOT_ROUTE"
 
@@ -591,7 +620,7 @@ assert_retention() {
   managed_snapshot "RETENTION_CONTAINERS"
   assert_managed_versions "RETENTION_CONTAINERS" '["v_4","v_5"]'
   if ! run_product_probe_with_timeout "RETENTION_VERSIONS" "${RUN_DIR}/retention-versions.output" 30 \
-    ssh_proof find /var/lib/ship/apps/a_slice/versions -mindepth 1 -maxdepth 1 -type d -name 'v_*' -printf '%f\n'; then
+    ssh_proof ls /var/lib/ship/apps/a_slice/versions; then
     failure "RETENTION_VERSION_SCAN_FAILED: unable to list retained Version directories"
     return 1
   fi
@@ -621,7 +650,7 @@ assert_retention() {
 }
 
 retention_history_probe() {
-  ssh_proof bash -s <<'EOF'
+  ssh_proof_script <<'EOF'
 set -euo pipefail
 for id in d_1 d_2 d_3 d_4 d_5 d_6; do
   test -f "/var/lib/ship/apps/a_slice/deployments/${id}.json"

@@ -132,17 +132,53 @@ func TestImageExistsUsesPodmanImageExists(t *testing.T) {
 	t.Cleanup(func() { PodmanRun = old })
 	PodmanRun = func(_ context.Context, args ...string) ([]byte, error) {
 		calls = append(calls, append([]string(nil), args...))
-		if args[2] == "missing" {
+		if args[2] == "sha256:"+strings.Repeat("b", 64) {
 			return nil, errors.New("image not known")
 		}
 		return nil, nil
 	}
 	digest := "sha256:" + strings.Repeat("a", 64)
-	if !ImageExists(digest) || ImageExists("missing") || ImageExists("") {
+	if !ImageExists(digest) || ImageExists(strings.Repeat("b", 64)) || ImageExists("") {
 		t.Fatal("ImageExists returned the wrong result")
 	}
-	if !reflect.DeepEqual(calls, [][]string{{"image", "exists", digest}, {"image", "exists", "missing"}}) {
+	if !reflect.DeepEqual(calls, [][]string{{"image", "exists", digest}, {"image", "exists", "sha256:" + strings.Repeat("b", 64)}}) {
 		t.Fatalf("calls = %#v", calls)
+	}
+}
+
+func TestNormalizeImageDigest(t *testing.T) {
+	valid := strings.Repeat("A", 64)
+	for _, input := range []string{valid, "sha256:" + valid} {
+		got, err := NormalizeImageDigest(input)
+		if err != nil || got != "sha256:"+strings.Repeat("a", 64) {
+			t.Errorf("NormalizeImageDigest(%q) = %q, %v", input, got, err)
+		}
+	}
+	for _, input := range []string{"", "sha256:", strings.Repeat("a", 63), strings.Repeat("a", 65), "md5:" + strings.Repeat("a", 64), "sha256:" + strings.Repeat("g", 64)} {
+		if _, err := NormalizeImageDigest(input); !errors.Is(err, ErrInvalidImageDigest) {
+			t.Errorf("NormalizeImageDigest(%q) error = %v, want ErrInvalidImageDigest", input, err)
+		}
+	}
+}
+
+func TestCreateProcessContainerNormalizesBareImageID(t *testing.T) {
+	old := PodmanRun
+	t.Cleanup(func() { PodmanRun = old })
+	var createArgs []string
+	PodmanRun = func(_ context.Context, args ...string) ([]byte, error) {
+		if args[0] == "create" {
+			createArgs = append([]string(nil), args...)
+			return []byte("cid"), nil
+		}
+		return nil, nil
+	}
+	v := testVersion("none")
+	v.ImageDigest = strings.Repeat("c", 64)
+	if _, err := CreateProcessContainer(v, "web"); err != nil {
+		t.Fatal(err)
+	}
+	if createArgs[len(createArgs)-1] != "sha256:"+strings.Repeat("c", 64) {
+		t.Fatalf("create image = %q", createArgs[len(createArgs)-1])
 	}
 }
 
