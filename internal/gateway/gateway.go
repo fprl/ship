@@ -17,7 +17,9 @@ import (
 
 	"ship/internal/protocol"
 	"ship/internal/records"
+	"ship/internal/runtime"
 	"ship/internal/version"
+	"ship/internal/workflow"
 )
 
 const defaultStorageRoot = "/var/lib/ship"
@@ -65,7 +67,21 @@ func storageRoot() string {
 
 // RunOperation is the stable transient-unit entry point. The CLI invokes this
 // from `ship _operation-run <operation-id>`.
-func RunOperation(operationID string) error { return version.RunOperation(operationID) }
+func RunOperation(operationID string) error {
+	root := storageRoot()
+	op, err := records.LoadOperationRequest(root, operationID)
+	if err != nil {
+		return err
+	}
+	switch op.Action {
+	case "version.create":
+		return version.RunOperation(operationID)
+	case "deploy":
+		return workflow.RunDeploy(root, op)
+	default:
+		return fmt.Errorf("unsupported operation action %q", op.Action)
+	}
+}
 
 func readBounded(r io.Reader, limit int) ([]byte, error) {
 	b, err := io.ReadAll(io.LimitReader(r, int64(limit)+1))
@@ -106,7 +122,7 @@ func dispatch(root string, member records.Member, req protocol.Request, body []b
 			}
 			return failure(req.RequestID, protocol.CodeNotFound, "App not found")
 		}
-		return protocol.NewAppResult(req.RequestID, protocol.AppRecordResult{ID: a.ID, Name: a.Name, CreatedAt: a.CreatedAt, Creator: a.Creator, Sponsor: a.Sponsor})
+		return inspectApp(root, req.RequestID, a)
 	case "source.negotiate":
 		args := req.TypedArgs().(*protocol.SourceNegotiateArgs)
 		missing, err := negotiateSource(root, args.Objects)
@@ -121,7 +137,8 @@ func dispatch(root string, member records.Member, req protocol.Request, body []b
 		args := req.TypedArgs().(*protocol.OperationInspectArgs)
 		return inspectOperation(root, req.RequestID, args.Operation)
 	case "deploy":
-		return protocol.NewNotImplemented(req.RequestID, req.Action)
+		args := req.TypedArgs().(*protocol.DeployArgs)
+		return createOperation(root, member, req, "deploy", args.Version, "")
 	default:
 		return failure(req.RequestID, protocol.CodeUnsupported, "action is not supported")
 	}
@@ -215,14 +232,33 @@ func createVersion(root string, member records.Member, req protocol.Request, arg
 	if _, err := records.LoadApp(root, req.App); err != nil {
 		return failure(req.RequestID, protocol.CodeNotFound, "App not found")
 	}
+	return createOperationWithBody(root, member, req, "version.create", "", args, body)
+}
+
+func createOperation(root string, member records.Member, req protocol.Request, action, target, message string) protocol.Response {
+	return createOperationWithBody(root, member, req, action, target, protocol.VersionCreateArgs{Message: message}, nil)
+}
+
+func createOperationWithBody(root string, member records.Member, req protocol.Request, action, target string, args protocol.VersionCreateArgs, body []byte) protocol.Response {
+	appID := records.AppID(req.App)
+	if appID == "" {
+		return failure(req.RequestID, protocol.CodeInvalidName, "invalid App name")
+	}
+	if _, err := records.LoadApp(root, req.App); err != nil {
+		return failure(req.RequestID, protocol.CodeNotFound, "App not found")
+	}
 	opID, err := records.NewOperationID()
 	if err != nil {
 		return failure(req.RequestID, protocol.CodeProtocolViolation, "could not allocate operation")
 	}
 	request := records.OperationRequest{
-		Schema: 1, ID: opID, Action: "version.create", App: appID,
+		Schema: 1, ID: opID, Action: action, App: appID,
 		Actor: member.ID, Sponsor: member.ID, CreatedAt: protocol.NewTimestamp(time.Now().UTC()),
 		Tree: args.Tree, Message: args.Message, BodySHA256: req.BodySHA256,
+	}
+	if action == "deploy" {
+		request.Tree = target
+		request.BodySHA256 = ""
 	}
 	if err := records.CreateOperationRequest(root, request); err != nil {
 		return failure(req.RequestID, protocol.CodeProtocolViolation, "could not persist operation")
@@ -241,6 +277,51 @@ func createVersion(root string, member records.Member, req protocol.Request, arg
 		return failure(req.RequestID, protocol.CodeProtocolViolation, "could not launch operation")
 	}
 	return protocol.Response{Protocol: protocol.Version, RequestID: req.RequestID, OK: true, Result: &protocol.Result{Operation: opID}}
+}
+
+func inspectApp(root, requestID string, a records.App) protocol.Response {
+	result := protocol.Result{AppRecordResult: protocol.AppRecordResult{ID: a.ID, Name: a.Name, CreatedAt: a.CreatedAt, Creator: a.Creator, Sponsor: a.Sponsor}, Current: &protocol.AppInspectCurrent{}, Runtime: &protocol.AppInspectRuntime{}, Route: &protocol.AppInspectRoute{}}
+	current, err := records.ReadCurrent(root, a.ID)
+	if errors.Is(err, records.ErrNotFound) {
+		return protocol.Response{Protocol: protocol.Version, RequestID: requestID, OK: true, Result: &result}
+	}
+	if err != nil {
+		return failure(requestID, protocol.CodeProtocolViolation, "could not inspect current deployment")
+	}
+	d, err := records.LoadDeployment(root, a.ID, current)
+	if err != nil {
+		return failure(requestID, protocol.CodeProtocolViolation, "could not inspect current Deployment")
+	}
+	v, err := records.LoadVersion(root, a.ID, d.Version)
+	if err != nil {
+		return failure(requestID, protocol.CodeProtocolViolation, "could not inspect current Version")
+	}
+	result.Current = &protocol.AppInspectCurrent{Deployment: d.ID, Version: v.ID}
+	if len(v.Routes) > 0 {
+		result.Route = &protocol.AppInspectRoute{Host: v.Routes[0].Host}
+	}
+	managed, err := runtime.FindManaged(a.ID)
+	if err != nil {
+		return failure(requestID, protocol.CodeProtocolViolation, "could not observe runtime")
+	}
+	for _, item := range managed {
+		if item.Labels["ship.managed"] != "true" || item.Labels["ship.app"] != a.ID || item.Labels["ship.version"] != v.ID || item.Labels["ship.process"] != v.Process.Name || item.Labels["ship.spec"] != v.SpecDigest {
+			continue
+		}
+		name := item.ID
+		if name == "" {
+			name = item.Name
+		}
+		result.Runtime = &protocol.AppInspectRuntime{Container: name, Running: item.Running}
+		if item.Running {
+			port, portErr := runtime.ObservedPort(name, v.Process.Port)
+			if portErr == nil {
+				result.Runtime.Port = port
+			}
+		}
+		break
+	}
+	return protocol.Response{Protocol: protocol.Version, RequestID: requestID, OK: true, Result: &result}
 }
 
 func writeStaging(path string, body []byte) error {
@@ -287,7 +368,7 @@ func inspectOperation(root, requestID, operationID string) protocol.Response {
 	success := result.Success
 	return protocol.Response{Protocol: protocol.Version, RequestID: requestID, OK: true, Result: &protocol.Result{
 		Operation: operationID, Action: result.Action, Stage: result.Stage, Active: false,
-		Success: &success, Error: resultError, VersionID: result.Payload.VersionID, ImageDigest: result.Payload.ImageDigest,
+		Success: &success, Error: resultError, VersionID: result.Payload.VersionID, DeploymentID: result.Payload.DeploymentID, ImageDigest: result.Payload.ImageDigest,
 	}}
 }
 

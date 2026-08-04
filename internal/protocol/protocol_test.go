@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func validRequest(body string) []byte {
@@ -106,6 +107,45 @@ func TestTypedArgsRejectUnknownFieldAndBodyBound(t *testing.T) {
 	h := sha256.Sum256(nil)
 	overbig := []byte(`{"protocol":1,"request_id":"r1","action":"version.create","app":"demo","args":{"tree":"x"},"body_kind":"git-pack","body_bytes":` + strconv.FormatInt(MaxBodyBytes+1, 10) + `,"body_sha256":"` + hex.EncodeToString(h[:]) + `","client_version":"test"}` + "\n")
 	assertCode(t, overbig, CodeProtocolViolation)
+}
+
+func TestDeployArgsRequireVersionAndRejectUnknownFields(t *testing.T) {
+	h := sha256.Sum256(nil)
+	hexDigest := hex.EncodeToString(h[:])
+	base := `{"protocol":1,"request_id":"r1","action":"deploy","app":"demo","args":ARGS,"body_kind":"none","body_bytes":0,"body_sha256":"` + hexDigest + `","client_version":"test"}`
+	for _, input := range []string{strings.Replace(base, "ARGS", `{}`, 1), strings.Replace(base, "ARGS", `{"version":"v_1","extra":true}`, 1)} {
+		assertCode(t, []byte(input+"\n"), CodeProtocolViolation)
+	}
+	valid := strings.Replace(base, "ARGS", `{"version":"v_1"}`, 1)
+	req, _, err := DecodeRequest([]byte(valid + "\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	args, ok := req.TypedArgs().(*DeployArgs)
+	if !ok || args.Version != "v_1" {
+		t.Fatalf("deploy args = %#v", req.TypedArgs())
+	}
+}
+
+func TestExtendedAppInspectAndDeploymentResultAreTyped(t *testing.T) {
+	created := NewTimestamp(time.Date(2026, 8, 4, 12, 0, 0, 1, time.UTC))
+	result := &Result{AppRecordResult: AppRecordResult{ID: "a_demo", Name: "demo", CreatedAt: created, Creator: "m_owner", Sponsor: "m_owner"}, Current: &AppInspectCurrent{Deployment: "d_1", Version: "v_1"}, Runtime: &AppInspectRuntime{Container: "ctr", Running: true, Port: 18080}, Route: &AppInspectRoute{Host: "demo.box.example"}}
+	value, err := DecodeResult("app.inspect", result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inspect, ok := value.(AppInspectResult)
+	if !ok || inspect.Current.Deployment != "d_1" || inspect.Runtime.Port != 18080 || inspect.Route.Host == "" {
+		t.Fatalf("inspect result = %#v", value)
+	}
+	value, err = DecodeResult("operation.inspect", &Result{Operation: "op_test", Action: "deploy", DeploymentID: "d_2", VersionID: "v_2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	operation := value.(OperationInspectResult)
+	if operation.DeploymentID != "d_2" {
+		t.Fatalf("operation result = %#v", operation)
+	}
 }
 
 func assertCode(t *testing.T, data []byte, code string) {

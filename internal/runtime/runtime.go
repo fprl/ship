@@ -85,7 +85,7 @@ func CreateProcessContainer(v records.Version, processName string) (string, erro
 		}
 	}
 	args = append(args, "-p", fmt.Sprintf("127.0.0.1::%d", v.Process.Port),
-		"--restart", "always", "--detach", v.ImageDigest)
+		"--restart", "always", v.ImageDigest)
 	switch v.Process.CommandForm {
 	case "none":
 	case "shell":
@@ -184,7 +184,7 @@ func RemoveExecution(containerNameOrID string) error {
 	if _, err := PodmanRun(context.Background(), "stop", "--time", "10", containerNameOrID); err != nil {
 		return fmt.Errorf("podman stop: %w", err)
 	}
-	if _, err := PodmanRun(context.Background(), "rm", containerNameOrID); err != nil {
+	if _, err := PodmanRun(context.Background(), "rm", "--force", containerNameOrID); err != nil {
 		return fmt.Errorf("podman rm: %w", err)
 	}
 	return nil

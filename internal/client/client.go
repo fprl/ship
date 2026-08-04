@@ -224,53 +224,59 @@ func DoBody(ctx context.Context, cfg Config, req protocol.Request, body []byte) 
 
 var pollInterval = 2 * time.Second
 var versionCreateDeadline = 15 * time.Minute
+var deployDeadline = 5 * time.Minute
 
 // RunVersionCreate captures, negotiates, uploads and waits for one Version.
 func RunVersionCreate(cfg Config, repoRoot, message string, jsonOut bool, out, errOut io.Writer) error {
+	_, err := runVersionCreate(cfg, repoRoot, message, jsonOut, !jsonOut, out, errOut)
+	return err
+}
+
+func runVersionCreate(cfg Config, repoRoot, message string, jsonOut, showProgress bool, out, errOut io.Writer) (string, error) {
 	manifestPath := filepath.Join(repoRoot, "app.toml")
 	manifestData, err := os.ReadFile(manifestPath)
 	if err != nil {
-		return &ManifestError{Path: "app.toml", Cause: fmt.Errorf("read: %w", err)}
+		return "", &ManifestError{Path: "app.toml", Cause: fmt.Errorf("read: %w", err)}
 	}
 	appManifest, err := manifest.ParseAppManifest(manifestData)
 	if err != nil {
-		return &ManifestError{Path: "app.toml", Cause: err}
+		return "", &ManifestError{Path: "app.toml", Cause: err}
 	}
 
 	ctx, err := source.CaptureContext(repoRoot)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer func() { _ = ctx.Close() }()
 
 	negotiate, err := NewRequest("source.negotiate", appManifest.App, protocol.SourceNegotiateArgs{Tree: ctx.TreeID, Objects: ctx.ObjectIDs})
 	if err != nil {
-		return err
+		return "", err
 	}
 	negotiated, err := Do(context.Background(), cfg, negotiate)
 	if err != nil {
-		return renderCommandError(err, negotiated, jsonOut, out, errOut)
+		return "", renderCommandError(err, negotiated, jsonOut, out, errOut)
 	}
 	value, err := protocol.DecodeResult("source.negotiate", negotiated.Response.Result)
 	if err != nil {
-		return err
+		return "", err
 	}
 	missing := value.(protocol.SourceNegotiateResult).Missing
 	pack, err := ctx.WritePack(missing)
 	if err != nil {
-		return err
+		return "", err
 	}
 	create, err := NewBodyRequest("version.create", appManifest.App, protocol.VersionCreateArgs{Tree: ctx.TreeID, Message: message}, "git-pack", pack)
 	if err != nil {
-		return err
+		return "", err
 	}
 	created, err := DoBody(context.Background(), cfg, create, pack)
 	if err != nil {
-		return renderCommandError(err, created, jsonOut, out, errOut)
+		return "", renderCommandError(err, created, jsonOut, out, errOut)
 	}
 	value, err = protocol.DecodeResult("version.create", created.Response.Result)
 	if err != nil {
-		return err
+		return "", err
 	}
 	operation := value.(protocol.VersionCreateResult).Operation
 
@@ -281,7 +287,106 @@ func RunVersionCreate(cfg Config, repoRoot, message string, jsonOut bool, out, e
 	for {
 		inspect, inspectErr := operationInspect(pollContext, cfg, appManifest.App, operation)
 		if inspectErr != nil {
-			return renderCommandError(inspectErr, inspect, jsonOut, out, errOut)
+			return "", renderCommandError(inspectErr, inspect, jsonOut, out, errOut)
+		}
+		value, err := protocol.DecodeResult("operation.inspect", inspect.Response.Result)
+		if err != nil {
+			return "", err
+		}
+		status := value.(protocol.OperationInspectResult)
+		if showProgress && status.Stage != "" && status.Stage != lastStage {
+			if _, err := fmt.Fprintf(out, "%s\n", status.Stage); err != nil {
+				return "", err
+			}
+			lastStage = status.Stage
+		}
+		if !status.Active {
+			if jsonOut {
+				if _, err := fmt.Fprintf(out, "%s\n", inspect.Raw); err != nil {
+					return "", err
+				}
+				if status.Success == nil || !*status.Success {
+					cause := "operation failed"
+					if status.Error != nil {
+						cause = status.Error.Error()
+					}
+					return "", &AlreadyRenderedError{Cause: &OperationError{Stage: status.Stage, Cause: cause}}
+				}
+				return status.VersionID, nil
+			} else if status.Success != nil && *status.Success {
+				if _, err := fmt.Fprintf(out, "version: %s\nimage: %s\n", status.VersionID, status.ImageDigest); err != nil {
+					return "", err
+				}
+			} else {
+				cause := "operation failed"
+				if status.Error != nil {
+					cause = status.Error.Error()
+				}
+				if _, err := fmt.Fprintf(errOut, "%s\n", formatOperationFailure(status.Stage, status.Error, cause)); err != nil {
+					return "", err
+				}
+				return "", &AlreadyRenderedError{Cause: &OperationError{Stage: status.Stage, Cause: cause}}
+			}
+			return status.VersionID, nil
+		}
+		if time.Now().After(deadline) {
+			return "", fmt.Errorf("operation %s timed out", operation)
+		}
+		wait := pollInterval
+		if remaining := time.Until(deadline); remaining < wait {
+			wait = remaining
+		}
+		time.Sleep(wait)
+	}
+}
+
+// RunDeploy creates a Version first when version is empty, then submits and
+// polls the deploy operation. JSON mode emits only the terminal deploy line
+// on the successful no-argument path.
+func RunDeploy(cfg Config, repoRoot, version, message string, jsonOut bool, out, errOut io.Writer) error {
+	manifestData, err := os.ReadFile(filepath.Join(repoRoot, "app.toml"))
+	if err != nil {
+		return &ManifestError{Path: "app.toml", Cause: fmt.Errorf("read: %w", err)}
+	}
+	appManifest, err := manifest.ParseAppManifest(manifestData)
+	if err != nil {
+		return &ManifestError{Path: "app.toml", Cause: err}
+	}
+	if version == "" {
+		versionOut, versionErrOut := out, errOut
+		if jsonOut {
+			versionOut, versionErrOut = io.Discard, io.Discard
+		}
+		version, err = runVersionCreate(cfg, repoRoot, message, false, !jsonOut, versionOut, versionErrOut)
+		if err != nil {
+			return err
+		}
+	}
+	req, err := NewRequest("deploy", appManifest.App, protocol.DeployArgs{Version: version})
+	if err != nil {
+		return err
+	}
+	created, err := Do(context.Background(), cfg, req)
+	if err != nil {
+		return renderCommandError(err, created, jsonOut, out, errOut)
+	}
+	value, err := protocol.DecodeResult("deploy", created.Response.Result)
+	if err != nil {
+		return err
+	}
+	operation := value.(protocol.DeployResult).Operation
+	return pollOperation(cfg, appManifest.App, operation, jsonOut, out, errOut)
+}
+
+func pollOperation(cfg Config, app, operation string, jsonOut bool, out, errOut io.Writer) error {
+	deadline := time.Now().Add(deployDeadline)
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
+	var lastStage string
+	for {
+		inspect, err := operationInspect(ctx, cfg, app, operation)
+		if err != nil {
+			return renderCommandError(err, inspect, jsonOut, out, errOut)
 		}
 		value, err := protocol.DecodeResult("operation.inspect", inspect.Response.Result)
 		if err != nil {
@@ -307,28 +412,26 @@ func RunVersionCreate(cfg Config, repoRoot, message string, jsonOut bool, out, e
 					return &AlreadyRenderedError{Cause: &OperationError{Stage: status.Stage, Cause: cause}}
 				}
 				return nil
-			} else if status.Success != nil && *status.Success {
-				if _, err := fmt.Fprintf(out, "version: %s\nimage: %s\n", status.VersionID, status.ImageDigest); err != nil {
-					return err
-				}
-			} else {
-				cause := "operation failed"
-				if status.Error != nil {
-					cause = status.Error.Error()
-				}
-				if _, err := fmt.Fprintf(errOut, "%s\n", formatOperationFailure(status.Stage, status.Error, cause)); err != nil {
-					return err
-				}
-				return &AlreadyRenderedError{Cause: &OperationError{Stage: status.Stage, Cause: cause}}
 			}
-			return nil
-		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("operation %s timed out", operation)
+			if status.Success != nil && *status.Success {
+				_, err := fmt.Fprintf(out, "deployment: %s\nversion: %s\nimage: %s\n", status.DeploymentID, status.VersionID, status.ImageDigest)
+				return err
+			}
+			cause := "operation failed"
+			if status.Error != nil {
+				cause = status.Error.Error()
+			}
+			if _, err := fmt.Fprintf(errOut, "%s\n", formatOperationFailure(status.Stage, status.Error, cause)); err != nil {
+				return err
+			}
+			return &AlreadyRenderedError{Cause: &OperationError{Stage: status.Stage, Cause: cause}}
 		}
 		wait := pollInterval
 		if remaining := time.Until(deadline); remaining < wait {
 			wait = remaining
+		}
+		if wait <= 0 {
+			return fmt.Errorf("operation %s timed out", operation)
 		}
 		time.Sleep(wait)
 	}

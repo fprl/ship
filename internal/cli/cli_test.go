@@ -7,8 +7,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"ship/internal/client"
+	"ship/internal/protocol"
 )
 
 func TestVersionCreateFailureRendering(t *testing.T) {
@@ -147,6 +149,23 @@ func TestRunResolvesConnectionFlagsFromEnvironment(t *testing.T) {
 	}
 	if out.Len() == 0 {
 		t.Fatal("environment-configured command produced no output")
+	}
+}
+
+func TestRenderExtendedAppInspectUsesTypedProjection(t *testing.T) {
+	created := protocol.NewTimestamp(time.Date(2026, 8, 4, 12, 0, 0, 1, time.UTC))
+	result := client.Result{Response: protocol.Response{Protocol: protocol.Version, RequestID: "r", OK: true, Result: &protocol.Result{
+		AppRecordResult: protocol.AppRecordResult{ID: "a_demo", Name: "demo", CreatedAt: created, Creator: "m_owner", Sponsor: "m_owner"},
+		Current:         &protocol.AppInspectCurrent{Deployment: "d_2", Version: "v_3"}, Runtime: &protocol.AppInspectRuntime{Container: "ctr", Running: true, Port: 18080}, Route: &protocol.AppInspectRoute{Host: "demo.box.example"},
+	}}}
+	var out bytes.Buffer
+	if err := render(&out, result, false, "app.inspect"); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"current: deployment=d_2 version=v_3", "runtime: container=ctr running=true port=18080", "route: host=demo.box.example"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("rendered inspect = %q, missing %q", out.String(), want)
+		}
 	}
 }
 

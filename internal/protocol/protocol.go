@@ -59,7 +59,7 @@ type VersionCreateArgs struct {
 	Message string `json:"message,omitempty"`
 }
 type DeployArgs struct {
-	Version string `json:"version,omitempty"`
+	Version string `json:"version"`
 }
 type OperationInspectArgs struct {
 	Operation string `json:"operation"`
@@ -84,20 +84,46 @@ type AppRecordResult struct {
 	Sponsor   string    `json:"sponsor"`
 }
 
+type AppInspectCurrent struct {
+	Deployment string `json:"deployment"`
+	Version    string `json:"version"`
+}
+
+type AppInspectRuntime struct {
+	Container string `json:"container"`
+	Running   bool   `json:"running"`
+	Port      int    `json:"port"`
+}
+
+type AppInspectRoute struct {
+	Host string `json:"host"`
+}
+
+type AppInspectResult struct {
+	AppRecordResult
+	Current AppInspectCurrent `json:"current"`
+	Runtime AppInspectRuntime `json:"runtime"`
+	Route   AppInspectRoute   `json:"route"`
+}
+
 // Result is the response result for the current slice. The legacy fields are
 // retained only so older walking-skeleton response fixtures remain readable.
 type Result struct {
 	AppRecordResult
-	Action      string   `json:"action,omitempty"`
-	Status      string   `json:"status,omitempty"`
-	Operation   string   `json:"operation,omitempty"`
-	Missing     []string `json:"missing,omitempty"`
-	Active      bool     `json:"active,omitempty"`
-	Stage       string   `json:"stage,omitempty"`
-	Success     *bool    `json:"success,omitempty"`
-	Error       *Error   `json:"error,omitempty"`
-	VersionID   string   `json:"version_id,omitempty"`
-	ImageDigest string   `json:"image_digest,omitempty"`
+	Action       string             `json:"action,omitempty"`
+	Status       string             `json:"status,omitempty"`
+	Operation    string             `json:"operation,omitempty"`
+	Missing      []string           `json:"missing,omitempty"`
+	Active       bool               `json:"active,omitempty"`
+	Stage        string             `json:"stage,omitempty"`
+	Success      *bool              `json:"success,omitempty"`
+	Error        *Error             `json:"error,omitempty"`
+	VersionID    string             `json:"version_id,omitempty"`
+	ImageDigest  string             `json:"image_digest,omitempty"`
+	DeploymentID string             `json:"deployment_id,omitempty"`
+	Current      *AppInspectCurrent `json:"current,omitempty"`
+	Runtime      *AppInspectRuntime `json:"runtime,omitempty"`
+	Route        *AppInspectRoute   `json:"route,omitempty"`
 }
 
 type SourceNegotiateResult struct {
@@ -106,15 +132,19 @@ type SourceNegotiateResult struct {
 type VersionCreateResult struct {
 	Operation string `json:"operation"`
 }
+type DeployResult struct {
+	Operation string `json:"operation"`
+}
 type OperationInspectResult struct {
-	Operation   string `json:"operation"`
-	Action      string `json:"action"`
-	Active      bool   `json:"active"`
-	Stage       string `json:"stage,omitempty"`
-	Success     *bool  `json:"success,omitempty"`
-	Error       *Error `json:"error,omitempty"`
-	VersionID   string `json:"version_id,omitempty"`
-	ImageDigest string `json:"image_digest,omitempty"`
+	Operation    string `json:"operation"`
+	Action       string `json:"action"`
+	Active       bool   `json:"active"`
+	Stage        string `json:"stage,omitempty"`
+	Success      *bool  `json:"success,omitempty"`
+	Error        *Error `json:"error,omitempty"`
+	VersionID    string `json:"version_id,omitempty"`
+	DeploymentID string `json:"deployment_id,omitempty"`
+	ImageDigest  string `json:"image_digest,omitempty"`
 }
 
 // Error is the product-wide safe error envelope. Details are deliberately
@@ -160,11 +190,16 @@ func DecodeResult(action string, result *Result) (any, error) {
 		return nil, errors.New("missing result")
 	}
 	switch action {
-	case "app.create", "app.inspect":
+	case "app.create":
 		if result.ID == "" || result.Name == "" || result.Creator == "" || result.Sponsor == "" || result.CreatedAt.IsZero() {
 			return nil, errors.New("invalid App result")
 		}
 		return result.AppRecordResult, nil
+	case "app.inspect":
+		if result.ID == "" || result.Name == "" || result.Creator == "" || result.Sponsor == "" || result.CreatedAt.IsZero() || result.Current == nil || result.Runtime == nil || result.Route == nil {
+			return nil, errors.New("invalid app.inspect result")
+		}
+		return AppInspectResult{AppRecordResult: result.AppRecordResult, Current: *result.Current, Runtime: *result.Runtime, Route: *result.Route}, nil
 	case "source.negotiate":
 		return SourceNegotiateResult{Missing: result.Missing}, nil
 	case "version.create":
@@ -176,9 +211,12 @@ func DecodeResult(action string, result *Result) (any, error) {
 		if result.Operation == "" || result.Action == "" {
 			return nil, errors.New("invalid operation.inspect result")
 		}
-		return OperationInspectResult{Operation: result.Operation, Action: result.Action, Active: result.Active, Stage: result.Stage, Success: result.Success, Error: result.Error, VersionID: result.VersionID, ImageDigest: result.ImageDigest}, nil
+		return OperationInspectResult{Operation: result.Operation, Action: result.Action, Active: result.Active, Stage: result.Stage, Success: result.Success, Error: result.Error, VersionID: result.VersionID, DeploymentID: result.DeploymentID, ImageDigest: result.ImageDigest}, nil
 	case "deploy":
-		return nil, errors.New("unexpected result for action")
+		if result.Operation == "" {
+			return nil, errors.New("invalid deploy result")
+		}
+		return DeployResult{Operation: result.Operation}, nil
 	default:
 		return nil, errors.New("unsupported action result")
 	}
@@ -246,6 +284,10 @@ func (r Request) validate() error {
 		if r.BodyKind != "git-pack" {
 			return protocolError("version.create requires git-pack body")
 		}
+	case "deploy":
+		if r.BodyKind != "none" || r.BodyBytes != 0 {
+			return protocolError("deploy cannot have a body")
+		}
 	}
 	return nil
 }
@@ -273,6 +315,9 @@ func (r *Request) DecodeArgs() error {
 	}
 	if err := decodeStrict(r.Args, target); err != nil {
 		return protocolError("invalid action arguments: %v", err)
+	}
+	if args, ok := target.(*DeployArgs); ok && args.Version == "" {
+		return protocolError("deploy version is required")
 	}
 	r.parsedArgs = target
 	return nil

@@ -1,0 +1,302 @@
+// Package workflow owns imperative product transitions. It coordinates the
+// effect-owning packages and never becomes a source of durable state itself.
+package workflow
+
+import (
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+
+	"ship/internal/edge"
+	"ship/internal/manifest"
+	"ship/internal/protocol"
+	"ship/internal/records"
+	"ship/internal/runtime"
+)
+
+const defaultBoxConfig = "/etc/ship/box.toml"
+
+var (
+	CreateProcessContainer = runtime.CreateProcessContainer
+	ObservedPort           = runtime.ObservedPort
+	ReadinessGate          = runtime.ReadinessGate
+	RemoveExecution        = runtime.RemoveExecution
+	FindManaged            = runtime.FindManaged
+	CompileProjection      = edge.CompileProjection
+	ActivateProjection     = edge.Activate
+
+	watchDeadline = 30 * time.Second
+	watchEvery    = time.Second
+	WatchServing  = watchServing
+)
+
+type stageFailure struct {
+	stage string
+	code  string
+	msg   string
+	err   error
+}
+
+func (e *stageFailure) Error() string {
+	if e.err == nil {
+		return e.msg
+	}
+	return e.msg + ": " + e.err.Error()
+}
+
+func (e *stageFailure) Unwrap() error { return e.err }
+
+// RunDeploy performs one routed-process deployment. The parent routed
+// container is deliberately left running as a warm parent; retention and
+// orphan cleanup are outside this slice.
+func RunDeploy(root string, op records.OperationRequest) error {
+	start := time.Now().UTC()
+	payload, err := runDeploy(root, op)
+	if err != nil {
+		var failure *stageFailure
+		stage, code, message := "validate", "deploy_failed", "deploy failed"
+		if errors.As(err, &failure) {
+			stage, code, message = failure.stage, failure.code, failure.msg
+		}
+		if writeErr := writeResult(root, op, start, stage, false, code, message, records.OperationPayload{}); writeErr != nil {
+			return fmt.Errorf("%v; write terminal result: %w", err, writeErr)
+		}
+		return err
+	}
+	if writeErr := writeResult(root, op, start, "watch", true, "", "", payload); writeErr != nil {
+		return writeErr
+	}
+	return nil
+}
+
+func runDeploy(root string, op records.OperationRequest) (records.OperationPayload, error) {
+	appName := strings.TrimPrefix(op.App, "a_")
+	if appName == op.App || appName == "" {
+		return records.OperationPayload{}, &stageFailure{stage: "validate", code: "invalid_app", msg: "deploy App is invalid"}
+	}
+	var payload records.OperationPayload
+	err := records.WithAppLock(root, op.App, func() error {
+		versionID := op.Tree // OperationRequest predates deploy; Tree is its immutable target slot.
+		if versionID == "" {
+			return &stageFailure{stage: "validate", code: "version_required", msg: "deploy Version is required"}
+		}
+		v, err := records.LoadVersion(root, op.App, versionID)
+		if err != nil {
+			return &stageFailure{stage: "validate", code: "version_not_found", msg: "target Version could not be loaded", err: err}
+		}
+		box, err := loadBoxConfig()
+		if err != nil {
+			return &stageFailure{stage: "validate", code: "box_config_invalid", msg: "box configuration could not be loaded", err: err}
+		}
+		expectedHost := appName + "." + box.Domain
+		if len(v.Routes) != 1 || v.Routes[0].Host != expectedHost {
+			return &stageFailure{stage: "validate", code: "route_host_refused", msg: "Version route host is not the auto-granted App subdomain"}
+		}
+
+		initialCurrent, currentErr := records.ReadCurrent(root, op.App)
+		if errors.Is(currentErr, records.ErrNotFound) {
+			initialCurrent = ""
+		} else if currentErr != nil {
+			return &stageFailure{stage: "validate", code: "current_invalid", msg: "current production selection could not be read", err: currentErr}
+		}
+		currentVersion := ""
+		if initialCurrent != "" {
+			currentDeployment, loadErr := records.LoadDeployment(root, op.App, initialCurrent)
+			if loadErr != nil {
+				return &stageFailure{stage: "validate", code: "current_invalid", msg: "current Deployment could not be loaded", err: loadErr}
+			}
+			currentVersion = currentDeployment.Version
+		}
+		candidateKept := false
+		container, cleanupCandidate, err := candidate(v, currentVersion)
+		if cleanupCandidate && container != "" {
+			defer func() {
+				if !candidateKept {
+					if removeErr := RemoveExecution(container); removeErr != nil {
+						log.Printf("ship deploy: candidate cleanup failed container=%s error=%v", container, removeErr)
+					}
+				}
+			}()
+		}
+		if err != nil {
+			return &stageFailure{stage: "candidate", code: "candidate_failed", msg: "candidate could not become ready", err: err}
+		}
+		deploymentID, err := records.NextDeploymentID(root, op.App)
+		if err != nil {
+			return &stageFailure{stage: "commit", code: "commit_failed", msg: "Deployment ID could not be allocated", err: err}
+		}
+		parent, parentErr := records.ReadCurrent(root, op.App)
+		if errors.Is(parentErr, records.ErrNotFound) {
+			parent = ""
+		} else if parentErr != nil {
+			return &stageFailure{stage: "commit", code: "current_invalid", msg: "parent production selection could not be read", err: parentErr}
+		}
+		d := records.Deployment{Schema: 1, ID: deploymentID, App: op.App, Version: v.ID, Parent: parent, Actor: op.Actor, Sponsor: op.Sponsor, CreatedAt: protocol.NewTimestamp(time.Now().UTC()), Reason: "deploy", TriggerOperationID: op.ID}
+		if err := records.CreateDeployment(root, d); err != nil {
+			return &stageFailure{stage: "commit", code: "commit_failed", msg: "Deployment record could not be written", err: err}
+		}
+		if err := records.WriteCurrent(root, op.App, deploymentID); err != nil {
+			return &stageFailure{stage: "commit", code: "commit_failed", msg: "current selection could not be written", err: err}
+		}
+
+		candidateKept = true
+		if err := activateAll(root, box.AdminSocket); err != nil {
+			return &stageFailure{stage: "edge", code: "serves_error", msg: "Caddy projection could not be activated", err: err}
+		}
+		if err := WatchServing(v.Routes[0].Host); err != nil {
+			return &stageFailure{stage: "watch", code: "serves_error", msg: "serving health did not recover", err: err}
+		}
+		payload = records.OperationPayload{VersionID: v.ID, DeploymentID: deploymentID, ImageDigest: v.ImageDigest}
+		return nil
+	})
+	return payload, err
+}
+
+func candidate(v records.Version, currentVersion string) (string, bool, error) {
+	managed, err := FindManaged(v.App)
+	if err != nil {
+		return "", false, err
+	}
+	for _, item := range managed {
+		if item.Running && exactIdentity(item, v) {
+			name := item.ID
+			if name == "" {
+				name = item.Name
+			}
+			port, err := ObservedPort(name, v.Process.Port)
+			if err != nil {
+				return name, currentVersion != v.ID, err
+			}
+			if err := ReadinessGate(v, name, port); err != nil {
+				return name, currentVersion != v.ID, err
+			}
+			return name, false, nil
+		}
+	}
+	name, err := CreateProcessContainer(v, v.Process.Name)
+	if err != nil {
+		return "", true, err
+	}
+	port, err := ObservedPort(name, v.Process.Port)
+	if err != nil {
+		return name, true, err
+	}
+	if err := ReadinessGate(v, name, port); err != nil {
+		return name, true, err
+	}
+	return name, true, nil
+}
+
+func exactIdentity(item runtime.ManagedContainer, v records.Version) bool {
+	return item.Labels["ship.managed"] == "true" && item.Labels["ship.app"] == v.App && item.Labels["ship.version"] == v.ID && item.Labels["ship.process"] == v.Process.Name && item.Labels["ship.spec"] == v.SpecDigest
+}
+
+func activateAll(root, socket string) error {
+	var activationErr error
+	err := records.WithEdgeLock(root, func() error {
+		apps, err := records.ListApps(root)
+		if err != nil {
+			return err
+		}
+		inputs := make([]edge.AppInput, 0, len(apps))
+		for _, app := range apps {
+			current, err := records.ReadCurrent(root, app.ID)
+			if errors.Is(err, records.ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			d, err := records.LoadDeployment(root, app.ID, current)
+			if err != nil {
+				return err
+			}
+			v, err := records.LoadVersion(root, app.ID, d.Version)
+			if err != nil {
+				return err
+			}
+			input := edge.AppInput{AppID: app.ID, DeploymentID: d.ID, VersionID: v.ID, Routes: v.Routes, ProcessPorts: map[string]int{}}
+			managed, findErr := FindManaged(app.ID)
+			if findErr != nil {
+				return findErr
+			}
+			found := false
+			for _, item := range managed {
+				if !item.Running || !exactIdentity(item, v) {
+					continue
+				}
+				name := item.ID
+				if name == "" {
+					name = item.Name
+				}
+				port, portErr := ObservedPort(name, v.Process.Port)
+				if portErr != nil {
+					log.Printf("ship deploy: degraded App=%s Version=%s, port observation failed: %v", app.ID, v.ID, portErr)
+					break
+				}
+				input.ProcessPorts[v.Process.Name] = port
+				found = true
+				break
+			}
+			if !found {
+				log.Printf("ship deploy: degraded App=%s Version=%s, current routed container is absent or dead", app.ID, v.ID)
+				input.Routes = nil
+			}
+			inputs = append(inputs, input)
+		}
+		projection, err := CompileProjection(inputs)
+		if err != nil {
+			return err
+		}
+		activationErr = ActivateProjection(socket, projection)
+		return activationErr
+	})
+	return err
+}
+
+func loadBoxConfig() (manifest.BoxConfig, error) {
+	path := os.Getenv("SHIP_BOX_CONFIG")
+	if path == "" {
+		path = defaultBoxConfig
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return manifest.BoxConfig{}, err
+	}
+	return manifest.ParseBoxConfig(b)
+}
+
+func watchServing(host string) error {
+	deadline := time.Now().Add(watchDeadline)
+	client := &http.Client{Timeout: watchEvery}
+	for {
+		req, err := http.NewRequest(http.MethodGet, "http://127.0.0.1:80/", nil)
+		if err == nil {
+			req.Host = host
+			resp, requestErr := client.Do(req)
+			if requestErr == nil {
+				_, _ = resp.Body.Read(make([]byte, 1))
+				_ = resp.Body.Close()
+				if resp.StatusCode >= 200 && resp.StatusCode <= 399 {
+					return nil
+				}
+			}
+		}
+		if time.Now().After(deadline) {
+			return errors.New("serving deadline exceeded")
+		}
+		time.Sleep(watchEvery)
+	}
+}
+
+func writeResult(root string, op records.OperationRequest, start time.Time, stage string, success bool, code, message string, payload records.OperationPayload) error {
+	result := records.OperationResult{Schema: 1, ID: op.ID, Action: op.Action, Success: success, StartTime: protocol.NewTimestamp(start), EndTime: protocol.NewTimestamp(time.Now().UTC()), Stage: stage, Payload: payload}
+	if !success {
+		result.Error = &records.OperationError{Code: code, Message: message}
+	}
+	return records.WriteOperationResult(root, result)
+}

@@ -135,6 +135,34 @@ func TestRunVersionCreateFakeSSHSuccess(t *testing.T) {
 	}
 }
 
+func TestRunDeployWithoutVersionCreatesThenDeploysOneJSONLine(t *testing.T) {
+	repo, expected, missing := fakeVersionRepo(t)
+	count := filepath.Join(t.TempDir(), "count")
+	t.Setenv("SHIP_FAKE_SSH", "1")
+	t.Setenv("SHIP_FAKE_DEPLOY", "1")
+	t.Setenv("SHIP_FAKE_EXPECTED", expected)
+	t.Setenv("SHIP_FAKE_MISSING", missing)
+	t.Setenv("SHIP_FAKE_COUNT", count)
+	oldPath := SSHCommandPath
+	SSHCommandPath = fakeSSHBinary(t)
+	t.Cleanup(func() { SSHCommandPath = oldPath })
+	oldInterval, oldVersionDeadline, oldDeployDeadline := pollInterval, versionCreateDeadline, deployDeadline
+	pollInterval, versionCreateDeadline, deployDeadline = time.Millisecond, 10*time.Second, 10*time.Second
+	t.Cleanup(func() {
+		pollInterval, versionCreateDeadline, deployDeadline = oldInterval, oldVersionDeadline, oldDeployDeadline
+	})
+	var out, errOut bytes.Buffer
+	if err := RunDeploy(Config{Target: "root@example", KnownHosts: "known_hosts", Identity: "identity"}, repo, "", "", true, &out, &errOut); err != nil {
+		t.Fatal(err)
+	}
+	if lines := strings.Split(strings.TrimSpace(out.String()), "\n"); len(lines) != 1 || !strings.Contains(lines[0], `"deployment_id":"d_test"`) {
+		t.Fatalf("JSON output = %q", out.String())
+	}
+	if errOut.Len() != 0 {
+		t.Fatalf("stderr = %q", errOut.String())
+	}
+}
+
 func TestRunVersionCreateMissingManifestFailsBeforeSSH(t *testing.T) {
 	repo := t.TempDir()
 	called := filepath.Join(t.TempDir(), "called")
@@ -269,7 +297,17 @@ func TestFakeSSHProcess(t *testing.T) {
 			os.Exit(4)
 		}
 		respond(&protocol.Result{Operation: "op_test"})
+	case "deploy":
+		if os.Getenv("SHIP_FAKE_DEPLOY") != "1" {
+			os.Exit(6)
+		}
+		respond(&protocol.Result{Operation: "op_deploy"})
 	case "operation.inspect":
+		inspectArgs := req.TypedArgs().(*protocol.OperationInspectArgs)
+		if inspectArgs.Operation == "op_deploy" {
+			respond(&protocol.Result{Operation: "op_deploy", Action: "deploy", Stage: "watch", Success: boolPtr(true), VersionID: "v_test", DeploymentID: "d_test", ImageDigest: "sha256:test"})
+			break
+		}
 		countPath := os.Getenv("SHIP_FAKE_COUNT")
 		countBytes, _ := os.ReadFile(countPath)
 		count, _ := strconv.Atoi(string(countBytes))

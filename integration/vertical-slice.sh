@@ -125,9 +125,11 @@ capture_diagnostics() {
     >"${artifact_dir}/sshd-auth-journal.txt" 2>&1 || true
   ssh_proof 'sshd -T | grep -i authorizedkeysfile' \
     >"${artifact_dir}/sshd-authorized-keys.txt" 2>&1 || true
-  ssh_proof curl --fail --silent --show-error --unix-socket /run/caddy/admin.sock http://localhost/config/apps/http \
+  ssh_proof bash -s <<'EOF' \
     | sed -E 's/("(password|secret|token|private_key|bearer)"[[:space:]]*:[[:space:]]*")[^"]*/\1[REDACTED]/Ig' \
     >"${artifact_dir}/caddy-http-config.json" 2>&1 || true
+    curl --fail --silent --show-error --unix-socket /run/caddy/admin.sock http://localhost/config/apps/http -H 'Host: localhost'
+EOF
 }
 
 on_failure() {
@@ -212,6 +214,10 @@ build_phase() {
 }
 
 pre_clean() {
+  if ! ssh_proof 'podman ps -aq --filter label=ship.managed=true | xargs -r podman rm -f'; then
+    failure "PRE_CLEAN_FAILED: unable to remove Ship-managed containers"
+    return 1
+  fi
   if ! ssh_proof rm -f -- /usr/local/bin/ship /etc/ship/authorized_keys /etc/ship/box.toml "${SSHD_SHIP_FRAGMENT}" "${CADDY_SHIP_CONFIG}" "${CADDY_SHIP_DROPIN}"; then
     failure "PRE_CLEAN_FAILED: unable to remove Ship-owned proof state"
     return 1
@@ -274,33 +280,37 @@ install_box_artifacts() {
     return 1
   fi
 
-  if ! ssh_proof 'set -euo pipefail
+  if ! ssh_proof bash -s <<'EOF'
+set -euo pipefail
     install -d -m 0755 /etc/systemd/system/caddy.service.d
     install -d -m 0700 /run/caddy
     umask 077
-    cat > /etc/caddy/ship.json <<"EOF"
-{"admin":{"listen":"unix//run/caddy/admin.sock"},"apps":{"http":{"servers":{"ship":{"listen":[":443"],"routes":[]}}}}}
-EOF
-    cat > /etc/systemd/system/caddy.service.d/99-ship-proof.conf <<"EOF"
+    cat > /etc/caddy/ship.json <<"CADDY_CONFIG"
+{"admin":{"listen":"unix//run/caddy/admin.sock","origins":["localhost","127.0.0.1"]},"apps":{"http":{"servers":{"ship":{"listen":[":443"],"routes":[]}}}}}
+CADDY_CONFIG
+    cat > /etc/systemd/system/caddy.service.d/99-ship-proof.conf <<"CADDY_DROPIN"
 [Service]
 ExecStart=
 ExecStart=/usr/bin/caddy run --environ --config /etc/caddy/ship.json
 RuntimeDirectory=caddy
 RuntimeDirectoryMode=0700
 ExecStartPost=/bin/sh -c "chmod 0600 /run/caddy/admin.sock"
-EOF
-    chown root:root /etc/caddy/ship.json /etc/systemd/system/caddy.service.d/99-ship-proof.conf
-    chmod 0600 /etc/caddy/ship.json
+CADDY_DROPIN
+    chown root:caddy /etc/caddy/ship.json
+    chown root:root /etc/systemd/system/caddy.service.d/99-ship-proof.conf
+    chmod 0640 /etc/caddy/ship.json
     chmod 0644 /etc/systemd/system/caddy.service.d/99-ship-proof.conf
     caddy validate --config /etc/caddy/ship.json
     systemctl daemon-reload
     systemctl restart caddy.service
     for attempt in $(seq 1 30); do
-      [[ -S /run/caddy/admin.sock ]] && curl --fail --silent --show-error --unix-socket /run/caddy/admin.sock http://localhost/config/ >/dev/null && break
+      [[ -S /run/caddy/admin.sock ]] && curl --fail --silent --show-error --unix-socket /run/caddy/admin.sock http://localhost/config/ -H 'Host: localhost' >/dev/null && break
       sleep 1
     done
     [[ -S /run/caddy/admin.sock ]]
-    [[ "$(stat -c %a /run/caddy/admin.sock)" == 0600 ]]'; then
+    [[ "$(stat -c %a /run/caddy/admin.sock)" == 600 ]]
+EOF
+  then
     failure "INSTALL_CADDY_FAILED: unable to validate, restart, or verify Ship Caddy admin socket"
     return 1
   fi
@@ -543,7 +553,10 @@ run_slice_deploy() {
   DEPLOYMENT_RECORD="${RUN_DIR}/deployment-1.json"
 
   container_ids="$(ssh_proof podman ps --filter label=ship.managed=true --filter label=ship.app=a_slice --format '{{.ID}}')"
-  mapfile -t _containers < <(printf '%s\n' "${container_ids}" | sed '/^$/d')
+  _containers=()
+  while IFS= read -r _container; do
+    [[ -n "${_container}" ]] && _containers[${#_containers[@]}]="${_container}"
+  done < <(printf '%s\n' "${container_ids}" | sed '/^$/d')
   if (( ${#_containers[@]} != 1 )); then
     failure "RUN_SLICE_CONTAINER_COUNT_INVALID: expected exactly one running managed a_slice container"; return 1
   fi
@@ -557,7 +570,10 @@ run_slice_deploy() {
     failure "RUN_SLICE_CONTAINER_IDENTITY_INVALID: running container labels disagree with the Version"; return 1
   fi
 
-  if ! active_http="$(ssh_proof curl --fail --silent --show-error --unix-socket /run/caddy/admin.sock http://localhost/config/apps/http)"; then
+  if ! active_http="$(ssh_proof bash -s <<'EOF'
+curl --fail --silent --show-error --unix-socket /run/caddy/admin.sock http://localhost/config/apps/http -H 'Host: localhost'
+EOF
+)"; then
     failure "RUN_SLICE_CADDY_CONFIG_FETCH_FAILED: unable to read active Ship Caddy projection"; return 1
   fi
   route_count="$(jq '[.servers[]?.routes[]? | select((."@id" // "") | startswith("ship/"))] | length' <<<"${active_http}")"
@@ -569,7 +585,7 @@ run_slice_deploy() {
   route_identity="${route_identity//\//|}"
   route_host="$(jq -er '[.servers[]?.routes[]? | select((."@id" // "") | startswith("ship/"))][0].match[0].host[0]' <<<"${active_http}")"
   route_dial="$(jq -er '[.servers[]?.routes[]? | select((."@id" // "") | startswith("ship/"))][0].handle[] | select(.handler == "reverse_proxy") | .upstreams[0].dial' <<<"${active_http}")"
-  if [[ "${route_identity}" != "a_slice|${DEPLOYMENT_ID}|${VERSION_ID}|web" || "${route_host}" != "${PROOF_SERVER_HOST}" || ! "${route_dial}" =~ ^127\.0\.0\.1:[0-9]+$ ]]; then
+  if [[ "${route_id}" != "ship/a_slice/${DEPLOYMENT_ID}/${VERSION_ID}/web/web" || "${route_host}" != "${PROOF_SERVER_HOST}" || ! "${route_dial}" =~ ^127\.0\.0\.1:[0-9]+$ ]]; then
     failure "RUN_SLICE_CADDY_ROUTE_INVALID: active route identity, host, or loopback upstream is wrong"; return 1
   fi
   printf '%s\n' "${route_dial##*:}" >"${RUN_DIR}/route-port"
@@ -614,13 +630,16 @@ verify_invariants() {
     failure "VERIFY_INVARIANTS_HISTORY_MUTATED: d_1 changed after d_2 deployment"; return 1
   fi
   if ! production_curl "VERIFY_INVARIANTS_PRODUCTION"; then return 1; fi
-  if ! active_http="$(ssh_proof curl --fail --silent --show-error --unix-socket /run/caddy/admin.sock http://localhost/config/apps/http)"; then
+  if ! active_http="$(ssh_proof bash -s <<'EOF'
+curl --fail --silent --show-error --unix-socket /run/caddy/admin.sock http://localhost/config/apps/http -H 'Host: localhost'
+EOF
+)"; then
     failure "VERIFY_INVARIANTS_CADDY_FETCH_FAILED: unable to read active Caddy projection"; return 1
   fi
   route_id="$(jq -er '[.servers[]?.routes[]? | select((."@id" // "") | startswith("ship/"))][0]."@id"' <<<"${active_http}")"
   route_identity="${route_id#ship/}"
   route_identity="${route_identity//\//|}"
-  if [[ "${route_identity}" != "a_slice|d_2|v_4|web" ]]; then
+  if [[ "${route_id}" != "ship/a_slice/${deployment_id_2}/${version_id_2}/web/web" ]]; then
     failure "VERIFY_INVARIANTS_CADDY_ROUTE_STALE: active route does not name d_2 and v_4"; return 1
   fi
   if ! inspect_json="$("${REPO_ROOT}/dist/ship" app inspect slice --json)" || ! jq -e '.result.current.deployment == "d_2" and .result.current.version == "v_4"' <<<"${inspect_json}" >/dev/null; then

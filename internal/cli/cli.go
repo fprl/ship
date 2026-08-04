@@ -57,6 +57,9 @@ type OperationInspectCommand struct {
 }
 
 func Execute(args []string, in io.Reader, out, errOut io.Writer) error {
+	if len(args) == 0 {
+		args = []string{"deploy"}
+	}
 	if len(args) > 0 && args[0] == "_gateway" {
 		if len(args) != 2 || args[1] == "" {
 			return fmt.Errorf("usage: ship _gateway <identity-id>")
@@ -93,6 +96,13 @@ func Execute(args []string, in io.Reader, out, errOut io.Writer) error {
 			return err
 		}
 		return client.RunVersionCreate(client.Config{Target: model.Target, KnownHosts: model.KnownHosts, Identity: model.Identity}, cwd, model.Version.Create.Message, model.Version.Create.JSON, out, errOut)
+	}
+	if strings.HasPrefix(ctx.Command(), "deploy") {
+		cwd, err := os.Getwd()
+		if err != nil {
+			return err
+		}
+		return client.RunDeploy(client.Config{Target: model.Target, KnownHosts: model.KnownHosts, Identity: model.Identity}, cwd, model.Deploy.Version, "", model.Deploy.JSON, out, errOut)
 	}
 	action, app, actionArgs, jsonOutput := commandInfo(&model, ctx.Command())
 	req, err := client.NewRequest(action, app, actionArgs)
@@ -136,8 +146,19 @@ func render(w io.Writer, result client.Result, jsonOutput bool, action string) e
 		return err
 	}
 	if response.Result != nil {
-		if app, ok := decodeAppResult(action, response.Result); ok {
-			return renderApp(w, app)
+		if action == "app.create" {
+			value, err := protocol.DecodeResult(action, response.Result)
+			if err != nil {
+				return err
+			}
+			return renderApp(w, value.(protocol.AppRecordResult))
+		}
+		if action == "app.inspect" {
+			value, err := protocol.DecodeResult(action, response.Result)
+			if err != nil {
+				return err
+			}
+			return renderAppInspect(w, value.(protocol.AppInspectResult))
 		}
 		if response.Result.Action != "" || response.Result.Status != "" {
 			if action == "operation.inspect" {
@@ -182,6 +203,14 @@ func decodeAppResult(action string, result *protocol.Result) (protocol.AppRecord
 
 func renderApp(w io.Writer, result protocol.AppRecordResult) error {
 	_, err := fmt.Fprintf(w, "id: %s\nname: %s\ncreated_at: %s\ncreator: %s\nsponsor: %s\n", result.ID, result.Name, result.CreatedAt.Format(time.RFC3339Nano), result.Creator, result.Sponsor)
+	return err
+}
+
+func renderAppInspect(w io.Writer, result protocol.AppInspectResult) error {
+	if err := renderApp(w, result.AppRecordResult); err != nil {
+		return err
+	}
+	_, err := fmt.Fprintf(w, "current: deployment=%s version=%s\nruntime: container=%s running=%t port=%d\nroute: host=%s\n", result.Current.Deployment, result.Current.Version, result.Runtime.Container, result.Runtime.Running, result.Runtime.Port, result.Route.Host)
 	return err
 }
 
