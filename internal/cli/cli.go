@@ -99,6 +99,12 @@ func Execute(args []string, in io.Reader, out, errOut io.Writer) error {
 		}
 		return gateway.RunOperation(args[1])
 	}
+	if len(args) > 0 && args[0] == "_reconcile" {
+		if len(args) != 1 {
+			return fmt.Errorf("usage: ship _reconcile")
+		}
+		return gateway.RunReconcile()
+	}
 	var model CLI
 	parser, err := kong.New(&model, kong.Name("ship"), kong.Writers(errOut, errOut))
 	if err != nil {
@@ -304,6 +310,10 @@ func renderOperation(w io.Writer, result protocol.OperationInspectResult) error 
 		return err
 	}
 	if result.Success != nil && *result.Success {
+		if result.Stage == "retention_degraded" {
+			_, err := fmt.Fprintf(w, "operation: %s\nsuccess: true\nversion: %s\nimage: %s\nwarning: retention degraded\n", result.Operation, result.VersionID, result.ImageDigest)
+			return err
+		}
 		_, err := fmt.Fprintf(w, "operation: %s\nsuccess: true\nversion: %s\nimage: %s\n", result.Operation, result.VersionID, result.ImageDigest)
 		return err
 	}

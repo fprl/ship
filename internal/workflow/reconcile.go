@@ -1,0 +1,129 @@
+package workflow
+
+import (
+	"log"
+	"time"
+
+	"ship/internal/manifest"
+	"ship/internal/records"
+	shipruntime "ship/internal/runtime"
+)
+
+// RunReconcile repairs runtime projections from committed durable intent. A
+// bad App is reported and isolated; only box, lock, and edge failures escape.
+func RunReconcile(root string) error {
+	box, err := loadBoxConfig()
+	if err != nil {
+		return err
+	}
+	apps, err := records.ListApps(root)
+	if err != nil {
+		return err
+	}
+	for _, app := range apps {
+		if err := records.WithAppLock(root, app.ID, func() error {
+			reconcileApp(root, app, box)
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+	return activateAll(root, box.AdminSocket)
+}
+
+func reconcileApp(root string, app records.App, box manifest.BoxConfig) {
+	currentID, err := records.ReadCurrent(root, app.ID)
+	if err != nil {
+		logReconcileDegraded(app.ID, "committed current is unavailable", err)
+		return
+	}
+	current, err := records.LoadDeployment(root, app.ID, currentID)
+	if err != nil {
+		logReconcileDegraded(app.ID, "current Deployment is unavailable", err)
+		return
+	}
+	version, err := records.LoadVersion(root, app.ID, current.Version)
+	if err != nil {
+		logReconcileDegraded(app.ID, "current Version is unavailable", err)
+		return
+	}
+
+	managed, err := FindManaged(app.ID)
+	if err != nil {
+		logReconcileDegraded(app.ID, "managed executions could not be discovered", err)
+		return
+	}
+	warmVersion := reconcileWarmParent(root, app.ID, current, box.RetentionParentsFor)
+	currentContainer := ""
+	for _, item := range managed {
+		if exactIdentity(item, version) && item.Running && currentContainer == "" {
+			currentContainer = containerIdentity(item)
+			continue
+		}
+		if warmVersion != "" && warmVersion != version.ID {
+			parent, parentErr := records.LoadVersion(root, app.ID, warmVersion)
+			if parentErr == nil && exactIdentity(item, parent) {
+				continue
+			}
+		}
+		name := containerIdentity(item)
+		if name == "" {
+			logReconcileDegraded(app.ID, "managed execution has no ID", nil)
+			continue
+		}
+		if removeErr := RemoveExecution(name); removeErr != nil {
+			logReconcileDegraded(app.ID, "stale execution could not be removed", removeErr)
+		}
+	}
+
+	if currentContainer == "" {
+		currentContainer, err = CreateProcessContainer(version, version.Process.Name)
+		if err != nil {
+			logReconcileDegraded(app.ID, "current execution could not be created", err)
+		}
+	}
+	if currentContainer != "" {
+		port, portErr := ObservedPort(currentContainer, version.Process.Port)
+		if portErr != nil {
+			logReconcileDegraded(app.ID, "current execution port could not be observed", portErr)
+		} else if readinessErr := ReadinessGate(version, currentContainer, port); readinessErr != nil {
+			// A known port remains routable even when the bounded health gate is
+			// unhealthy. activateAll uses that observed port below.
+			logReconcileDegraded(app.ID, "current execution is unhealthy", readinessErr)
+		}
+	}
+	if retentionErr := EnforceRetention(root, app, box, current); retentionErr != nil {
+		logReconcileDegraded(app.ID, "retention is incomplete", retentionErr)
+	}
+}
+
+func reconcileWarmParent(root, appID string, current records.Deployment, parentsFor time.Duration) string {
+	if current.Parent == "" || time.Since(current.CreatedAt.Time) >= parentsFor {
+		return ""
+	}
+	parent, err := records.LoadDeployment(root, appID, current.Parent)
+	if err != nil {
+		logReconcileDegraded(appID, "warm parent Deployment is unavailable", err)
+		return ""
+	}
+	if _, err := records.LoadVersion(root, appID, parent.Version); err != nil {
+		logReconcileDegraded(appID, "warm parent Version is unavailable", err)
+		return ""
+	}
+	return parent.Version
+}
+
+func containerIdentity(item shipruntime.ManagedContainer) string {
+	if item.ID != "" {
+		return item.ID
+	}
+	return item.Name
+}
+
+func logReconcileDegraded(appID, message string, err error) {
+	if err == nil {
+		log.Printf("ship reconcile: degraded App=%s: %s", appID, message)
+		return
+	}
+	log.Printf("ship reconcile: degraded App=%s: %s: %v", appID, message, err)
+}

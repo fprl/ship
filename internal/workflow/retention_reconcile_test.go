@@ -1,0 +1,264 @@
+package workflow
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"ship/internal/edge"
+	"ship/internal/manifest"
+	"ship/internal/protocol"
+	"ship/internal/records"
+	shipruntime "ship/internal/runtime"
+)
+
+func TestEnforceRetentionKeepsCurrentAndWarmParentAndRemovesOlderExecution(t *testing.T) {
+	root, v2, _ := deployFixture(t, false)
+	v1 := testVersion(t, root, "v_1", "sha256:"+strings.Repeat("1", 64))
+	v3 := testVersion(t, root, "v_3", "sha256:"+strings.Repeat("3", 64))
+	d1 := testDeployment(t, root, "d_1", v1.ID, "", time.Now().UTC())
+	d2 := testDeployment(t, root, "d_2", v2.ID, d1.ID, time.Now().UTC())
+
+	removed := []string{}
+	old := saveWorkflowHooks()
+	t.Cleanup(func() { restoreWorkflowHooks(old) })
+	FindManaged = func(string) ([]shipruntime.ManagedContainer, error) {
+		return []shipruntime.ManagedContainer{
+			managedFor(v2, "current"), managedFor(v1, "parent"), managedFor(v3, "old"),
+		}, nil
+	}
+	RemoveExecution = func(name string) error {
+		removed = append(removed, name)
+		return nil
+	}
+
+	box := manifest.BoxConfig{RetentionVersions: 10, RetentionParentsFor: time.Hour}
+	if err := EnforceRetention(root, records.App{ID: "a_shop"}, box, d2); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(removed, []string{"old"}) {
+		t.Fatalf("removed executions = %#v", removed)
+	}
+}
+
+func TestEnforceRetentionPrunesOldVersionsAndRetainsReferencedImage(t *testing.T) {
+	root, _, _ := deployFixture(t, false)
+	for n := 1; n <= 5; n++ {
+		id := "v_" + string(rune('0'+n))
+		digest := "sha256:" + strings.Repeat(string(rune('a'+n)), 64)
+		if n == 2 {
+			digest = "sha256:" + strings.Repeat("f", 64)
+		}
+		if n == 3 {
+			digest = "sha256:" + strings.Repeat("b", 64)
+		}
+		if n == 2 {
+			// v_2 is supplied by deployFixture.
+			continue
+		}
+		testVersionWithDigest(t, root, id, digest)
+	}
+	v2, err := records.LoadVersion(root, "a_shop", "v_2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d4 := testDeployment(t, root, "d_4", "v_4", "", time.Now().UTC())
+	d5 := testDeployment(t, root, "d_5", "v_5", d4.ID, time.Now().UTC())
+	removedImages := []string{}
+	oldPodman := PodmanRun
+	t.Cleanup(func() { PodmanRun = oldPodman })
+	PodmanRun = func(_ context.Context, args ...string) ([]byte, error) {
+		if len(args) == 2 && args[0] == "rmi" {
+			removedImages = append(removedImages, args[1])
+		}
+		return nil, nil
+	}
+	old := saveWorkflowHooks()
+	t.Cleanup(func() { restoreWorkflowHooks(old) })
+	FindManaged = func(string) ([]shipruntime.ManagedContainer, error) { return nil, nil }
+
+	if err := EnforceRetention(root, records.App{ID: "a_shop"}, manifest.BoxConfig{RetentionVersions: 3, RetentionParentsFor: time.Hour}, d5); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"v_3", "v_4", "v_5"} {
+		if _, err := os.Stat(filepath.Join(root, "apps", "a_shop", "versions", id)); err != nil {
+			t.Fatalf("retained Version %s missing: %v", id, err)
+		}
+	}
+	for _, id := range []string{"v_1", "v_2"} {
+		if _, err := os.Stat(filepath.Join(root, "apps", "a_shop", "versions", id)); !os.IsNotExist(err) {
+			t.Fatalf("pruned Version %s still exists, err=%v", id, err)
+		}
+	}
+	if v2.ImageDigest == "" || contains(removedImages, v2.ImageDigest) {
+		t.Fatalf("retained image was removed: retained=%s removed=%v", v2.ImageDigest, removedImages)
+	}
+}
+
+func TestReconcileFailsClosedForMissingVersionAndContinuesOtherApps(t *testing.T) {
+	root, v, _ := deployFixture(t, true)
+	if err := records.CreateApp(root, records.App{Schema: 1, ID: "a_other", Name: "other", CreatedAt: v.CreatedAt, Creator: "m_alice", Sponsor: "m_alice"}); err != nil {
+		t.Fatal(err)
+	}
+	d := records.Deployment{Schema: 1, ID: "d_1", App: "a_other", Version: "v_99", Actor: "m_alice", Sponsor: "m_alice", CreatedAt: protocol.NewTimestamp(time.Now().UTC()), TriggerOperationID: "op_other"}
+	if err := records.CreateDeployment(root, d); err != nil {
+		t.Fatal(err)
+	}
+	if err := records.WriteCurrent(root, "a_other", d.ID); err != nil {
+		t.Fatal(err)
+	}
+	writeBoxConfig(t, "domain = \"box.example\"\n")
+	old := saveWorkflowHooks()
+	t.Cleanup(func() { restoreWorkflowHooks(old) })
+	removed := []string{}
+	FindManaged = func(app string) ([]shipruntime.ManagedContainer, error) {
+		if app == "a_other" {
+			t.Fatal("missing Version App was inspected for runtime mutation")
+		}
+		return []shipruntime.ManagedContainer{managedFor(v, "healthy")}, nil
+	}
+	RemoveExecution = func(name string) error { removed = append(removed, name); return nil }
+	ObservedPort = func(string, int) (int, error) { return 18080, nil }
+	ReadinessGate = func(records.Version, string, int) error { return nil }
+	CompileProjection = func([]edge.AppInput) ([]byte, error) { return []byte(`{"ok":true}`), nil }
+	ActivateProjection = func(string, []byte) error { return nil }
+
+	if err := RunReconcile(root); err != nil {
+		t.Fatal(err)
+	}
+	if len(removed) != 0 {
+		t.Fatalf("missing-authority App containers were changed: %v", removed)
+	}
+}
+
+func TestReconcileRecreatesMissingCurrentAndKeepsUnhealthyRouteObserved(t *testing.T) {
+	root, v, _ := deployFixture(t, true)
+	writeBoxConfig(t, "domain = \"box.example\"\n")
+	old := saveWorkflowHooks()
+	t.Cleanup(func() { restoreWorkflowHooks(old) })
+	created := ""
+	FindManaged = func(string) ([]shipruntime.ManagedContainer, error) {
+		if created == "" {
+			return nil, nil
+		}
+		return []shipruntime.ManagedContainer{managedFor(v, created)}, nil
+	}
+	CreateProcessContainer = func(records.Version, string) (string, error) { created = "recreated"; return created, nil }
+	ObservedPort = func(string, int) (int, error) { return 18081, nil }
+	ReadinessGate = func(records.Version, string, int) error { return errors.New("health endpoint failed") }
+	CompileProjection = func(inputs []edge.AppInput) ([]byte, error) {
+		if len(inputs) != 1 || inputs[0].ProcessPorts[v.Process.Name] != 18081 || len(inputs[0].Routes) == 0 {
+			t.Fatalf("unhealthy current was not projected from observed port: %#v", inputs)
+		}
+		return []byte(`{"ok":true}`), nil
+	}
+	ActivateProjection = func(string, []byte) error { return nil }
+
+	if err := RunReconcile(root); err != nil {
+		t.Fatal(err)
+	}
+	if created != "recreated" {
+		t.Fatalf("created container = %q", created)
+	}
+}
+
+func TestDeployRetentionWarningRunsAfterWatchWithoutFailing(t *testing.T) {
+	root, v, op := deployFixture(t, true)
+	testVersion(t, root, "v_1", "sha256:"+strings.Repeat("1", 64))
+	writeBoxConfig(t, "domain = \"box.example\"\n[retention]\nversions = 1\nparents_for = \"1h\"\n")
+	old := saveWorkflowHooks()
+	t.Cleanup(func() { restoreWorkflowHooks(old) })
+	events := []string{}
+	FindManaged = func(string) ([]shipruntime.ManagedContainer, error) { return nil, nil }
+	CreateProcessContainer = func(records.Version, string) (string, error) {
+		events = append(events, "create")
+		return "candidate", nil
+	}
+	ObservedPort = func(string, int) (int, error) { return 18080, nil }
+	ReadinessGate = func(records.Version, string, int) error { events = append(events, "ready"); return nil }
+	CompileProjection = func([]edge.AppInput) ([]byte, error) {
+		events = append(events, "compile")
+		return []byte(`{"ok":true}`), nil
+	}
+	ActivateProjection = func(string, []byte) error { events = append(events, "activate"); return nil }
+	WatchServing = func(string) error { events = append(events, "watch"); return nil }
+	oldRemove := removeVersionDirectory
+	t.Cleanup(func() { removeVersionDirectory = oldRemove })
+	removeVersionDirectory = func(string) error { events = append(events, "retention"); return errors.New("history busy") }
+
+	if err := RunDeploy(root, op); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(events, []string{"create", "ready", "compile", "activate", "watch", "retention"}) {
+		t.Fatalf("events = %#v", events)
+	}
+	result, err := records.LoadOperationResult(root, op.ID)
+	if err != nil || !result.Success || result.Stage != "retention_degraded" || result.Error != nil {
+		t.Fatalf("result = %#v, err=%v", result, err)
+	}
+	if result.Payload.VersionID != v.ID {
+		t.Fatalf("result payload = %#v", result.Payload)
+	}
+}
+
+func testVersion(t *testing.T, root, id, digest string) records.Version {
+	t.Helper()
+	return testVersionWithDigest(t, root, id, digest)
+}
+
+func testVersionWithDigest(t *testing.T, root, id, digest string) records.Version {
+	t.Helper()
+	v := records.Version{Schema: 1, ID: id, App: "a_shop", CreatedAt: protocol.NewTimestamp(time.Now().UTC()), Actor: "m_alice", Sponsor: "m_alice", SourceTree: strings.Repeat("a", 40), ClientVersion: "test", ImageDigest: digest, Process: records.Process{Name: "web", CommandForm: "none", Port: 8080}, Routes: []records.Route{{Name: "web", Host: "shop.box.example", Path: "/", Process: "web"}}, Vars: map[string]string{}}
+	var err error
+	v.SpecDigest, err = records.VersionSpecDigest(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := records.CreateVersion(root, v); err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+func testDeployment(t *testing.T, root, id, version, parent string, created time.Time) records.Deployment {
+	t.Helper()
+	d := records.Deployment{Schema: 1, ID: id, App: "a_shop", Version: version, Parent: parent, Actor: "m_alice", Sponsor: "m_alice", CreatedAt: protocol.NewTimestamp(created), TriggerOperationID: "op_test"}
+	if err := records.CreateDeployment(root, d); err != nil {
+		t.Fatal(err)
+	}
+	if strings.HasSuffix(id, "_5") || id == "d_2" {
+		if err := records.WriteCurrent(root, d.App, d.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return d
+}
+
+func managedFor(v records.Version, name string) shipruntime.ManagedContainer {
+	return shipruntime.ManagedContainer{ID: name, Name: name, Running: true, Labels: map[string]string{
+		"ship.managed": "true", "ship.app": v.App, "ship.version": v.ID, "ship.process": v.Process.Name, "ship.spec": v.SpecDigest,
+	}}
+}
+
+func writeBoxConfig(t *testing.T, body string) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "box.toml")
+	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SHIP_BOX_CONFIG", path)
+}
+
+func contains(items []string, value string) bool {
+	for _, item := range items {
+		if item == value {
+			return true
+		}
+	}
+	return false
+}

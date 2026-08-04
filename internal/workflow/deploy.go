@@ -52,8 +52,7 @@ func (e *stageFailure) Error() string {
 func (e *stageFailure) Unwrap() error { return e.err }
 
 // RunDeploy performs one routed-process deployment. The parent routed
-// container is deliberately left running as a warm parent; retention and
-// orphan cleanup are outside this slice.
+// container is deliberately left running as a warm parent until step 9.
 func RunDeploy(root string, op records.OperationRequest) error {
 	return runDeploymentOperation(root, op, "deploy")
 }
@@ -66,30 +65,31 @@ func RunRollback(root string, op records.OperationRequest) error {
 
 func runDeploymentOperation(root string, op records.OperationRequest, reason string) error {
 	start := time.Now().UTC()
-	payload, err := runDeployment(root, op, reason)
+	payload, warning, err := runDeployment(root, op, reason)
 	if err != nil {
 		var failure *stageFailure
 		stage, code, message := "validate", "deploy_failed", "deploy failed"
 		if errors.As(err, &failure) {
 			stage, code, message = failure.stage, failure.code, failure.msg
 		}
-		if writeErr := writeResult(root, op, start, stage, false, code, message, payload); writeErr != nil {
+		if writeErr := writeResult(root, op, start, stage, false, code, message, payload, nil); writeErr != nil {
 			return fmt.Errorf("%v; write terminal result: %w", err, writeErr)
 		}
 		return err
 	}
-	if writeErr := writeResult(root, op, start, "watch", true, "", "", payload); writeErr != nil {
+	if writeErr := writeResult(root, op, start, "watch", true, "", "", payload, warning); writeErr != nil {
 		return writeErr
 	}
 	return nil
 }
 
-func runDeployment(root string, op records.OperationRequest, reason string) (records.OperationPayload, error) {
+func runDeployment(root string, op records.OperationRequest, reason string) (records.OperationPayload, error, error) {
 	appName := strings.TrimPrefix(op.App, "a_")
 	if appName == op.App || appName == "" {
-		return records.OperationPayload{}, &stageFailure{stage: "validate", code: "invalid_app", msg: reason + " App is invalid"}
+		return records.OperationPayload{}, nil, &stageFailure{stage: "validate", code: "invalid_app", msg: reason + " App is invalid"}
 	}
 	var payload records.OperationPayload
+	var retentionWarning error
 	err := records.WithAppLock(root, op.App, func() error {
 		versionID := op.Tree // OperationRequest predates deploy; Tree is its immutable target slot.
 		rollbackParent := ""
@@ -175,9 +175,13 @@ func runDeployment(root string, op records.OperationRequest, reason string) (rec
 			return &stageFailure{stage: "watch", code: "serves_error", msg: "serving health did not recover", err: err}
 		}
 		payload = records.OperationPayload{VersionID: v.ID, DeploymentID: deploymentID, ImageDigest: v.ImageDigest}
+		if err := EnforceRetention(root, records.App{ID: op.App}, box, d); err != nil {
+			retentionWarning = err
+			log.Printf("ship deploy: retention degraded App=%s: %v", op.App, err)
+		}
 		return nil
 	})
-	return payload, err
+	return payload, retentionWarning, err
 }
 
 func rollbackTarget(root, appID string) (currentDeployment, versionID string, err error) {
@@ -242,23 +246,28 @@ func activateAll(root, socket string) error {
 		for _, app := range apps {
 			current, err := records.ReadCurrent(root, app.ID)
 			if errors.Is(err, records.ErrNotFound) {
+				log.Printf("ship deploy: degraded App=%s, current selection is absent", app.ID)
 				continue
 			}
 			if err != nil {
-				return err
+				log.Printf("ship deploy: degraded App=%s, current selection could not be read: %v", app.ID, err)
+				continue
 			}
 			d, err := records.LoadDeployment(root, app.ID, current)
 			if err != nil {
-				return err
+				log.Printf("ship deploy: degraded App=%s, current Deployment could not be loaded: %v", app.ID, err)
+				continue
 			}
 			v, err := records.LoadVersion(root, app.ID, d.Version)
 			if err != nil {
-				return err
+				log.Printf("ship deploy: degraded App=%s, current Version could not be loaded: %v", app.ID, err)
+				continue
 			}
 			input := edge.AppInput{AppID: app.ID, DeploymentID: d.ID, VersionID: v.ID, Routes: v.Routes, ProcessPorts: map[string]int{}}
 			managed, findErr := FindManaged(app.ID)
 			if findErr != nil {
-				return findErr
+				log.Printf("ship deploy: degraded App=%s, managed executions could not be discovered: %v", app.ID, findErr)
+				continue
 			}
 			found := false
 			for _, item := range managed {
@@ -337,8 +346,12 @@ func watchServingWith(host string, do func(*http.Request) (*http.Response, error
 	}
 }
 
-func writeResult(root string, op records.OperationRequest, start time.Time, stage string, success bool, code, message string, payload records.OperationPayload) error {
+func writeResult(root string, op records.OperationRequest, start time.Time, stage string, success bool, code, message string, payload records.OperationPayload, warning error) error {
 	result := records.OperationResult{Schema: 1, ID: op.ID, Action: op.Action, Success: success, StartTime: protocol.NewTimestamp(start), EndTime: protocol.NewTimestamp(time.Now().UTC()), Stage: stage, Payload: payload}
+	if warning != nil {
+		result.Stage = "retention_degraded"
+		log.Printf("ship operation: retention warning operation=%s: %v", op.ID, warning)
+	}
 	if !success {
 		result.Error = &records.OperationError{Code: code, Message: message}
 	}

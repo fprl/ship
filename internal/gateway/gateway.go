@@ -85,6 +85,18 @@ func RunOperation(operationID string) error {
 	}
 }
 
+// RunReconcile is the fixed box-side entry used by the boot barrier and the
+// periodic timer. The harness installs this unit contract:
+// ship-boot-barrier.service is a oneshot with ExecStart=/usr/local/bin/ship
+// _reconcile and WantedBy=multi-user.target; podman-restart.service and
+// caddy.service drop-ins both Require and follow that barrier; and
+// ship-reconcile.timer invokes a ship-reconcile.service every five minutes.
+// Version URLs and candidates are absent by design: SPEC §13 reconcile accepts
+// no candidate or watch phase.
+func RunReconcile() error {
+	return workflow.RunReconcile(storageRoot())
+}
+
 func readBounded(r io.Reader, limit int) ([]byte, error) {
 	b, err := io.ReadAll(io.LimitReader(r, int64(limit)+1))
 	if err != nil {
