@@ -1,7 +1,14 @@
 # Current packet: rollback, reboot reconcile, retention
 
-**Status:** IN PROGRESS. Packet authored 2026-08-04 after the vertical-slice
-packet closed green (82b0e90). Increments not yet started.
+**Status:** DONE. Both exit tests pass on the proof server:
+`./integration/vertical-slice.sh` (regression) and
+`./integration/rollback-reconcile.sh` print their PASS lines, verified
+against box state (current d_6, versions pruned to policy, warm parent and
+current running, production serving the rolled-to marker). Two review
+passes ran: a supervisor-identified deletion pass (5722 to 5616 lines) and
+a sol design review whose two blocking findings (vars never injected;
+cross-App image deletion) are fixed; production Go closed at 5,540 lines.
+Non-blocking review findings are in NEXT.
 
 **Cause:** Missing behaviour. Deployment history, immutable Versions and the
 atomic `current` ref already exist on disk with the shapes SPEC requires;
@@ -100,8 +107,26 @@ git diff --check
 
 ## NEXT
 
-Carried from slice 1, still open, none blocking: merged protocol result
-struct exposes zero-valued fields in JSON; `_bootstrap` and explicit client
-connection flags are stand-ins for member add and the box registry; fixture
-PID 1 ignores SIGTERM so container stops wait the kill timeout; if the
-git-native state engine returns, the P8 ref power-cut proof goes first.
+Design-review findings deferred under the two-pass rule, none blocking.
+The slice-3 planner reads these first:
+
+- Reshape Version around one plural ExecutionSpec (sorted []Process,
+  routes, env, future bindings/secrets) BEFORE multi-process lands;
+  hashing the whole spec value prevents future fields escaping the digest.
+  Sol estimates +25-40 now against 100-160 of converters later.
+- One authenticated operation envelope: authorize on the bounded header
+  before reading any body, stream body_bytes once through a hashing writer
+  into staging; drops per-action request fields.
+- runtime owns ObserveExact/EnsureExecution; workflows stop scanning
+  labels themselves (three near-copies today).
+- Merge the duplicate strict-JSON decoder (records/protocol) and the
+  duplicate podman subprocess adapters (runtime/version/retention): about
+  -100 lines, mechanical.
+- One bounded WaitProbe loop for readiness, stability, serving watch and
+  slice-3 command health.
+- SPEC amendments to decide: fixed /var/lib/ship (storage_root is parsed
+  but ignored today); demote warm-parent restart policy at cutover so boot
+  runs only committed production.
+- Carried: `_bootstrap` and explicit client flags are stand-ins for member
+  add and the box registry; fixture PID 1 ignores SIGTERM (slow stops);
+  P8 git-ref power-cut proof goes first if the git-native engine returns.

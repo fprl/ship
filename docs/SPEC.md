@@ -856,13 +856,42 @@ the cause and replacement invariant.
   OCI digest a Version records; registry digests arrive only if a registry
   ever does.
 - Caddy route identity is `@id = ship/<app>/<deployment>/<version>/<route>/<process>`.
-- Operation transient units launch with `KillMode=process`: a container's
-  conmon supervisor lives in the launching unit's cgroup, and default stop
-  cleanup kills it, which destroys production serving ~90s after the unit
-  exits. Operation units are launchers, never container supervisors.
+- EVERY Ship unit that can create a container launches with
+  `KillMode=process` — operation units, the boot barrier, ship-routes and
+  the reconcile timer's service alike. A container's conmon supervisor
+  lives in the launching unit's cgroup and default stop cleanup kills it,
+  destroying serving ~90s after the unit exits (observed twice; second
+  occurrence generalized the rule). Ship units are launchers, never
+  container supervisors.
 - Records and protocol share one canonical timestamp encoding (fixed
   9-digit fractional UTC); two encodings of one instant is a proven flake
   source.
+
+### Decided by the rollback/reconcile slice (packet 2, 2026-08-04)
+
+- Reconcile repairs projections and never reaps: no image removal and no
+  Version pruning during repair, because reference sets are transiently
+  incomplete mid-repair (observed deleting the current Version's image at
+  boot). Deploy step 9, with current and parent live and just validated,
+  is the only pruning site.
+- Automatic OCI image removal leaves v0 entirely. Per-App reference proofs
+  against box-wide image storage are a data-loss shape when Apps share
+  digests; image bytes accumulate until a deliberate future GC design with
+  a box-wide reference scan. Retention prunes executions and Version
+  directories only.
+- One image-reference form everywhere: `sha256:<64 hex>`, normalized at
+  every podman touchpoint; untruncated listings when comparing. Split
+  reference forms produced both a phantom-unreferenced reaper and a
+  reconcile-only create failure.
+- A Version build durably flushes container storage before the immutable
+  record publishes (§13's trust rule): a record's existence implies its
+  image survived the flush.
+- The boot barrier skips edge activation when Caddy's admin socket is not
+  yet available; ship-routes runs the same reconcile again after Caddy
+  starts. One workflow, two ordered invocations.
+- A managed container whose inspect fails is a broken execution: removed
+  and recreated from the record; the warm-parent exemption does not
+  protect what cannot be inspected.
 
 ### DON'T
 

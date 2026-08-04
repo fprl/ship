@@ -17,12 +17,13 @@ Caddy, journald, `flock` and strict files.
 
 ## Status
 
-The first vertical slice is complete: `./integration/vertical-slice.sh`
-passes against the disposable proof server, covering one App, one immutable
-Version from a dirty tree, one health-gated Deployment served over
-production HTTPS, and the unchanged-on-failure proof. `TASKS.md` records the
-packet as DONE with classified NEXT findings. The next packet is not yet
-planned.
+Slices 1 and 2 are complete: `./integration/vertical-slice.sh` and
+`./integration/rollback-reconcile.sh` both pass against the disposable
+proof server, covering the one-App deploy path over production HTTPS,
+warm-parent rollback, hard power-cycle convergence through the boot
+barrier, and retention under policy. Production Go is 5,540 lines.
+`TASKS.md` records packet 2 as DONE; its NEXT queue carries the design
+findings the slice-3 planner reads first. Slice 3 is not yet planned.
 
 ## Repository boundary
 
