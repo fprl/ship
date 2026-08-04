@@ -12,7 +12,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"time"
+
+	"ship/internal/protocol"
 )
 
 var ErrNotFound = errors.New("record not found")
@@ -48,20 +49,20 @@ type Route struct {
 }
 
 type Version struct {
-	Schema        int               `json:"schema"`
-	ID            string            `json:"id"`
-	App           string            `json:"app"`
-	CreatedAt     time.Time         `json:"created_at"`
-	Actor         string            `json:"actor"`
-	Sponsor       string            `json:"sponsor"`
-	Message       string            `json:"message,omitempty"`
-	SourceTree    string            `json:"source_tree"`
-	ClientVersion string            `json:"client_version"`
-	ImageDigest   string            `json:"image_digest"`
-	Process       Process           `json:"process"`
-	Routes        []Route           `json:"routes"`
-	Vars          map[string]string `json:"vars"`
-	SpecDigest    string            `json:"spec_digest"`
+	Schema        int                `json:"schema"`
+	ID            string             `json:"id"`
+	App           string             `json:"app"`
+	CreatedAt     protocol.Timestamp `json:"created_at"`
+	Actor         string             `json:"actor"`
+	Sponsor       string             `json:"sponsor"`
+	Message       string             `json:"message,omitempty"`
+	SourceTree    string             `json:"source_tree"`
+	ClientVersion string             `json:"client_version"`
+	ImageDigest   string             `json:"image_digest"`
+	Process       Process            `json:"process"`
+	Routes        []Route            `json:"routes"`
+	Vars          map[string]string  `json:"vars"`
+	SpecDigest    string             `json:"spec_digest"`
 }
 
 // specDigest covers exactly image_digest, process, routes, and vars. JSON's
@@ -233,16 +234,16 @@ func NextVersionID(root, appID string) (string, error) {
 }
 
 type OperationRequest struct {
-	Schema     int       `json:"schema"`
-	ID         string    `json:"id"`
-	Action     string    `json:"action"`
-	App        string    `json:"app"`
-	Actor      string    `json:"actor"`
-	Sponsor    string    `json:"sponsor"`
-	CreatedAt  time.Time `json:"created_at"`
-	Tree       string    `json:"tree,omitempty"`
-	Message    string    `json:"message,omitempty"`
-	BodySHA256 string    `json:"body_sha256,omitempty"`
+	Schema     int                `json:"schema"`
+	ID         string             `json:"id"`
+	Action     string             `json:"action"`
+	App        string             `json:"app"`
+	Actor      string             `json:"actor"`
+	Sponsor    string             `json:"sponsor"`
+	CreatedAt  protocol.Timestamp `json:"created_at"`
+	Tree       string             `json:"tree,omitempty"`
+	Message    string             `json:"message,omitempty"`
+	BodySHA256 string             `json:"body_sha256,omitempty"`
 }
 
 type OperationPayload struct {
@@ -257,15 +258,15 @@ type OperationError struct {
 }
 
 type OperationResult struct {
-	Schema    int              `json:"schema"`
-	ID        string           `json:"id"`
-	Action    string           `json:"action"`
-	Success   bool             `json:"success"`
-	StartTime time.Time        `json:"start_time"`
-	EndTime   time.Time        `json:"end_time"`
-	Stage     string           `json:"stage"`
-	Error     *OperationError  `json:"error,omitempty"`
-	Payload   OperationPayload `json:"payload,omitempty"`
+	Schema    int                `json:"schema"`
+	ID        string             `json:"id"`
+	Action    string             `json:"action"`
+	Success   bool               `json:"success"`
+	StartTime protocol.Timestamp `json:"start_time"`
+	EndTime   protocol.Timestamp `json:"end_time"`
+	Stage     string             `json:"stage"`
+	Error     *OperationError    `json:"error,omitempty"`
+	Payload   OperationPayload   `json:"payload,omitempty"`
 }
 
 func NewOperationID() (string, error) {
@@ -303,7 +304,7 @@ func validateOperationResult(r OperationResult) error {
 	if r.Schema != 1 || validateOperationID(r.ID) != nil || r.Action == "" || r.Stage == "" {
 		return errors.New("invalid operation result")
 	}
-	if r.StartTime.IsZero() || r.EndTime.IsZero() || r.EndTime.Before(r.StartTime) {
+	if r.StartTime.IsZero() || r.EndTime.IsZero() || r.EndTime.Before(r.StartTime.Time) {
 		return errors.New("invalid operation times")
 	}
 	if r.Success && r.Error != nil || !r.Success && r.Error == nil {

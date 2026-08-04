@@ -3,11 +3,109 @@ package cli
 import (
 	"bytes"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"ship/internal/client"
 )
+
+func TestVersionCreateFailureRendering(t *testing.T) {
+	cases := []struct {
+		name string
+		mode string
+		code string
+		json bool
+	}{
+		{name: "negotiate human", mode: "negotiate", code: "source_rejected"},
+		{name: "negotiate json", mode: "negotiate", code: "source_rejected", json: true},
+		{name: "create human", mode: "create", code: "version_rejected"},
+		{name: "create json", mode: "create", code: "version_rejected", json: true},
+		{name: "poll human", mode: "poll", code: "build_failed"},
+		{name: "poll json", mode: "poll", code: "build_failed", json: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := fakeVersionRepo(t)
+			oldWD, err := os.Getwd()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chdir(repo); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chdir(oldWD) })
+			ssh := fakeVersionFailureSSH(t)
+			old := client.SSHCommandPath
+			client.SSHCommandPath = ssh
+			t.Cleanup(func() { client.SSHCommandPath = old })
+			t.Setenv("SHIP_FAKE_FAILURE", tc.mode)
+			t.Setenv("SHIP_TARGET", "root@example")
+			t.Setenv("SHIP_KNOWN_HOSTS", "known_hosts")
+			t.Setenv("SHIP_IDENTITY", "identity")
+
+			var out, errOut bytes.Buffer
+			args := []string{"version", "create"}
+			if tc.json {
+				args = append(args, "--json")
+			}
+			if code := run(args, bytes.NewReader(nil), &out, &errOut); code != 1 {
+				t.Fatalf("exit code = %d, stdout = %q, stderr = %q", code, out.String(), errOut.String())
+			}
+			if strings.Count(out.String()+errOut.String(), tc.code) != 1 {
+				t.Fatalf("error code was not rendered exactly once, stdout = %q, stderr = %q", out.String(), errOut.String())
+			}
+			if tc.json {
+				if !strings.HasSuffix(out.String(), "\n") || errOut.Len() != 0 {
+					t.Fatalf("json rendering = stdout %q, stderr %q", out.String(), errOut.String())
+				}
+			} else if !strings.Contains(errOut.String(), tc.code) {
+				t.Fatalf("human rendering = stdout %q, stderr %q", out.String(), errOut.String())
+			}
+		})
+	}
+}
+
+func fakeVersionRepo(t *testing.T) string {
+	t.Helper()
+	repo := t.TempDir()
+	for _, args := range [][]string{{"init", "-q"}, {"config", "user.email", "test@example"}, {"config", "user.name", "Test"}} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repo
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, output)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(repo, "Dockerfile"), []byte("FROM scratch\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "app.toml"), []byte("app = \"slice\"\nbox = \"box.example.com\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return repo
+}
+
+func fakeVersionFailureSSH(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "ssh")
+	script := `#!/bin/sh
+read header
+cat >/dev/null
+case "$SHIP_FAKE_FAILURE:$header" in
+  negotiate:*source.negotiate*) printf '%s\n' '{"protocol":1,"request_id":"r","ok":false,"error":{"code":"source_rejected","message":"source was rejected","details":{"action":"source.negotiate"}}}' ;;
+  create:*source.negotiate*) printf '%s\n' '{"protocol":1,"request_id":"r","ok":true,"result":{"missing":[]}}' ;;
+  create:*version.create*) printf '%s\n' '{"protocol":1,"request_id":"r","ok":false,"error":{"code":"version_rejected","message":"version was rejected","details":{"action":"version.create"}}}' ;;
+  poll:*source.negotiate*) printf '%s\n' '{"protocol":1,"request_id":"r","ok":true,"result":{"missing":[]}}' ;;
+  poll:*version.create*) printf '%s\n' '{"protocol":1,"request_id":"r","ok":true,"result":{"operation":"op_test"}}' ;;
+  poll:*operation.inspect*) printf '%s\n' '{"protocol":1,"request_id":"r","ok":true,"result":{"operation":"op_test","action":"version.create","stage":"publish","success":false,"error":{"code":"build_failed","message":"image build failed"}}}' ;;
+esac
+`
+	if err := os.WriteFile(path, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
 
 func TestRunMapsUsageAndEnvelopeErrors(t *testing.T) {
 	var out, errOut bytes.Buffer

@@ -19,6 +19,8 @@ CURRENT_PHASE="refusal-gate"
 DIAGNOSTICS_CAPTURED=0
 RUN_DIR=""
 PRODUCT_IDENTITY=""
+FIXTURE_DIR=""
+VERSION_OPERATION=""
 
 failure() {
   printf 'FAIL %s\n' "$1" >&2
@@ -49,20 +51,26 @@ ssh_product() {
 }
 
 run_product_probe() {
+  run_product_probe_with_timeout "$1" "$2" 30 "${@:3}"
+}
+
+run_product_probe_with_timeout() {
   local probe_name="$1"
   local output_file="$2"
+  local timeout_seconds="$3"
   shift 2
+  shift
 
-  ("$@" </dev/null >"${output_file}" 2>/dev/null) &
+  ("$@" </dev/null >"${output_file}" 2>"${output_file}.stderr") &
   local probe_pid=$!
-  local deadline=$(( $(date +%s) + 30 ))
+  local deadline=$(( $(date +%s) + timeout_seconds ))
   while kill -0 "${probe_pid}" 2>/dev/null; do
     if (( $(date +%s) >= deadline )); then
       kill -TERM "${probe_pid}" 2>/dev/null || true
       sleep 1
       kill -0 "${probe_pid}" 2>/dev/null && kill -KILL "${probe_pid}" 2>/dev/null || true
       wait "${probe_pid}" 2>/dev/null || true
-      failure "${probe_name}_TIMEOUT: product-key SSH probe exceeded 30 seconds"
+      failure "${probe_name}_TIMEOUT: product-key SSH probe exceeded ${timeout_seconds} seconds"
       return 1
     fi
     sleep 1
@@ -77,6 +85,7 @@ run_product_probe() {
 capture_diagnostics() {
   local artifact_dir="${SCRIPT_DIR}/.artifacts"
   local stamp
+  local entry entry_name
 
   (( DIAGNOSTICS_CAPTURED == 0 )) || return 0
   DIAGNOSTICS_CAPTURED=1
@@ -84,8 +93,21 @@ capture_diagnostics() {
   artifact_dir="${artifact_dir}/${stamp}"
   mkdir -p -- "${artifact_dir}"
 
+  if [[ -n "${RUN_DIR}" && -d "${RUN_DIR}" ]]; then
+    for entry in "${RUN_DIR}"/* "${RUN_DIR}"/.[!.]*; do
+      [[ -e "${entry}" ]] || continue
+      entry_name="$(basename -- "${entry}")"
+      case "${entry_name}" in
+        proof-ed25519|proof-ed25519.pub) continue ;;
+      esac
+      cp -a -- "${entry}" "${artifact_dir}/"
+    done
+  fi
+
   ssh_proof journalctl --no-pager -n 200 -u ship.service -u caddy.service \
     >"${artifact_dir}/journals.txt" 2>&1 || true
+  ssh_proof 'journal="$(journalctl --no-pager -n 300 -u '\''ship-op-*'\'' 2>/dev/null || true)"; if [[ -n "${journal}" ]]; then printf "%s\n" "${journal}"; else operation_id="$(find /var/lib/ship/operations -mindepth 1 -maxdepth 1 -type d -printf "%T@ %f\n" 2>/dev/null | sort -nr | grep -o '\''op_[^ ]*'\'' | head -n 1)"; if [[ -n "${operation_id}" ]]; then journalctl --no-pager -n 300 -u "ship-op-${operation_id}.service"; else echo "no ship-op operation found"; fi; fi' \
+    >"${artifact_dir}/latest-ship-op-journal.txt" 2>&1 || true
   ssh_proof podman ps --all --no-trunc \
     >"${artifact_dir}/podman-ps.txt" 2>&1 || true
   ssh_proof ls -laR /var/lib/ship \
@@ -103,11 +125,7 @@ capture_diagnostics() {
 
 on_failure() {
   local status=$?
-  if [[ "${CURRENT_PHASE}" != "refusal-gate" && "${CURRENT_PHASE}" != install-box-artifacts && \
-    "${CURRENT_PHASE}" != configure-forced-key && "${CURRENT_PHASE}" != run-slice && \
-    "${CURRENT_PHASE}" != verify-invariants && "${CURRENT_PHASE}" != verify-unhealthy-candidate ]]; then
-    capture_diagnostics
-  fi
+  capture_diagnostics
   exit "${status}"
 }
 trap on_failure ERR
@@ -187,7 +205,7 @@ build_phase() {
 }
 
 pre_clean() {
-  if ! ssh_proof rm -f -- /usr/local/bin/ship /etc/ship/authorized_keys "${SSHD_SHIP_FRAGMENT}"; then
+  if ! ssh_proof rm -f -- /usr/local/bin/ship /etc/ship/authorized_keys /etc/ship/box.toml "${SSHD_SHIP_FRAGMENT}"; then
     failure "PRE_CLEAN_FAILED: unable to remove Ship-owned proof state"
     return 1
   fi
@@ -238,6 +256,10 @@ install_box_artifacts() {
   fi
   if ! ssh_proof 'chown root:root /usr/local/bin/ship && chmod 0755 /usr/local/bin/ship && mkdir -p /etc/ship /var/lib/ship && chown root:root /etc/ship /var/lib/ship && chmod 0700 /etc/ship /var/lib/ship'; then
     failure "INSTALL_BOX_PERMISSIONS_FAILED: unable to install Ship directories"
+    return 1
+  fi
+  if ! ssh_proof 'umask 077; printf "%s\n" "storage_root = \"/var/lib/ship\"" "domain = \"push.romanolosada.com\"" "" "[edge]" "admin_socket = \"/run/caddy/admin.sock\"" > /etc/ship/box.toml && chown root:root /etc/ship/box.toml && chmod 0600 /etc/ship/box.toml'; then
+    failure "INSTALL_BOX_CONFIG_FAILED: unable to install /etc/ship/box.toml"
     return 1
   fi
 
@@ -373,7 +395,85 @@ run_slice() {
     return 1
   fi
 
-  not_implemented "run-slice-version"
+  run_slice_version
+}
+
+fixture_version_create() {
+  (cd -- "${FIXTURE_DIR}" && "${REPO_ROOT}/dist/ship" version create --json)
+}
+
+fixture_operation_inspect() {
+  "${REPO_ROOT}/dist/ship" operation inspect "${VERSION_OPERATION}" --json
+}
+
+fixture_missing_operation() {
+  local status
+  if "${REPO_ROOT}/dist/ship" operation inspect op_doesnotexist --json; then status=0; else status=$?; fi
+  printf '%s\n' "${status}" >"${RUN_DIR}/missing-operation-status"
+}
+
+run_slice_version() {
+  local version_json version_id_1 version_id_2 digest_1 digest_2
+  local version_record_1 image_projection missing_status
+  FIXTURE_DIR="${RUN_DIR}/slice-fixture"
+  mkdir -p -- "${FIXTURE_DIR}"
+  (cd -- "${FIXTURE_DIR}" &&
+    git init -q &&
+    git config user.name "Ship proof" &&
+    git config user.email "ship-proof@example.invalid" &&
+    printf '%s\n' 'FROM docker.io/library/python:3-alpine' 'COPY server.py /server.py' 'EXPOSE 8000' 'CMD ["python", "/server.py"]' >Dockerfile &&
+    printf '%s\n' 'from http.server import BaseHTTPRequestHandler, HTTPServer' '' 'class Handler(BaseHTTPRequestHandler):' '    def do_GET(self):' '        if self.path == "/":' '            body = b"placeholder"' '        elif self.path == "/up":' '            body = b"ok"' '        else:' '            self.send_response(404)' '            self.end_headers()' '            return' '        self.send_response(200)' '        self.send_header("Content-Length", str(len(body)))' '        self.end_headers()' '        self.wfile.write(body)' '' 'HTTPServer(("0.0.0.0", 8000), Handler).serve_forever()' >server.py &&
+    printf '%s\n' 'app = "slice"' 'box = "ship-proof"' '' '[processes]' 'web = { healthcheck = { http = "/up" } }' >app.toml &&
+    printf '%s\n' 'secret.txt' >.dockerignore &&
+    printf '%s\n' 'never-ships' >secret.txt &&
+    git add Dockerfile server.py app.toml .dockerignore secret.txt &&
+    git commit -q -m 'fixture baseline' &&
+    sed -i.bak 's/body = b"placeholder"/body = b"ship-slice-ok"/' server.py &&
+    rm -f -- server.py.bak &&
+    printf '%s\n' 'fixture notes' >notes.txt)
+
+  if ! run_product_probe_with_timeout "RUN_SLICE_VERSION_CREATE_1" "${RUN_DIR}/version-create-1-output" 600 fixture_version_create; then return 1; fi
+  version_json="$(tail -n 1 "${RUN_DIR}/version-create-1-output")"
+  if ! jq -e '.ok == true and .result.success == true and (.result.version_id | test("^v_[1-9][0-9]*$")) and (.result.image_digest | test("^sha256:[0-9a-f]{64}$"))' <<<"${version_json}" >/dev/null; then
+    failure "RUN_SLICE_VERSION_CREATE_INVALID: version create did not return a successful operation result"; return 1
+  fi
+  VERSION_OPERATION="$(jq -er '.result.operation' <<<"${version_json}")"
+  version_id_1="$(jq -er '.result.version_id' <<<"${version_json}")"
+  digest_1="$(jq -er '.result.image_digest' <<<"${version_json}")"
+  [[ "${version_id_1}" == v_1 ]] || { failure "RUN_SLICE_VERSION_ID_1_INVALID: expected v_1, got ${version_id_1}"; return 1; }
+  if ! run_product_probe_with_timeout "RUN_SLICE_OPERATION_INSPECT_SUCCESS" "${RUN_DIR}/operation-inspect-output" 600 fixture_operation_inspect; then return 1; fi
+  if ! jq -e '.ok == true and .result.success == true and .result.version_id == "v_1" and (.result.image_digest | test("^sha256:[0-9a-f]{64}$"))' < <(tail -n 1 "${RUN_DIR}/operation-inspect-output") >/dev/null; then
+    failure "RUN_SLICE_OPERATION_INSPECT_INVALID: operation inspect did not reproduce the successful Version result"; return 1
+  fi
+
+  version_record_1="${RUN_DIR}/version-1.json"
+  if ! ssh_proof cat "/var/lib/ship/apps/a_slice/versions/${version_id_1}/version.json" >"${version_record_1}"; then failure "RUN_SLICE_VERSION_RECORD_FETCH_FAILED: unable to fetch v_1 record"; return 1; fi
+  image_projection="$(ssh_proof cat "/var/lib/ship/apps/a_slice/versions/${version_id_1}/image")"
+  if [[ "${image_projection}" != "${digest_1}" ]] || ! jq -e --arg d "${digest_1}" '.image_digest == $d and .process.name == "web" and .process.port == 8000 and .process.healthcheck_http == "/up" and .vars == {} and .routes[0].host == "slice.push.romanolosada.com" and .routes[0].path == "/" and .routes[0].process == "web"' "${version_record_1}" >/dev/null; then
+    failure "RUN_SLICE_VERSION_RECORD_MISMATCH: v_1 record, image projection, or resolved manifest disagrees"; return 1
+  fi
+  if ! ssh_proof podman image exists "${digest_1}"; then failure "RUN_SLICE_VERSION_IMAGE_MISSING: Podman cannot resolve v_1 digest"; return 1; fi
+
+  if ! run_product_probe_with_timeout "RUN_SLICE_VERSION_CREATE_2" "${RUN_DIR}/version-create-2-output" 600 fixture_version_create; then return 1; fi
+  version_json="$(tail -n 1 "${RUN_DIR}/version-create-2-output")"
+  if ! jq -e '.ok == true and .result.success == true' <<<"${version_json}" >/dev/null; then failure "RUN_SLICE_VERSION_CREATE_2_FAILED: second unchanged version create did not succeed"; return 1; fi
+  version_id_2="$(jq -er '.result.version_id' <<<"${version_json}")"
+  digest_2="$(jq -er '.result.image_digest' <<<"${version_json}")"
+  [[ "${version_id_2}" == v_2 ]] || { failure "RUN_SLICE_VERSION_ID_2_INVALID: expected v_2, got ${version_id_2}"; return 1; }
+  [[ "${digest_2}" == "${digest_1}" ]] || { failure "RUN_SLICE_VERSION_DIGEST_CHANGED: unchanged source produced a different image digest"; return 1; }
+  if ! cmp -s "${version_record_1}" <(ssh_proof cat "/var/lib/ship/apps/a_slice/versions/${version_id_1}/version.json"); then failure "RUN_SLICE_VERSION_IMMUTABLE_RECORD_CHANGED: v_1 record changed after v_2 publication"; return 1; fi
+
+  local source_tree_1
+  source_tree_1="$(jq -er '.source_tree' "${version_record_1}")"
+  if ! ssh_proof cat /var/lib/ship/apps/a_slice/versions/v_2/version.json >"${RUN_DIR}/version-2.json" || ! jq -e --arg t "${source_tree_1}" --arg d "${digest_1}" '.source_tree == $t and .image_digest == $d' "${RUN_DIR}/version-2.json" >/dev/null; then failure "RUN_SLICE_VERSION_REPLAY_MISMATCH: unchanged source did not replay the same tree and image"; return 1; fi
+
+  if ! run_product_probe_with_timeout "RUN_SLICE_OPERATION_NOT_FOUND" "${RUN_DIR}/missing-operation-output" 30 fixture_missing_operation; then return 1; fi
+  missing_status="$(<"${RUN_DIR}/missing-operation-status")"
+  if (( missing_status == 0 )) || ! jq -e '.ok == false and .error.code == "not_found"' < <(tail -n 1 "${RUN_DIR}/missing-operation-output") >/dev/null; then failure "RUN_SLICE_OPERATION_NOT_FOUND_NOT_REPORTED: missing operation did not return named not_found envelope"; return 1; fi
+}
+
+run_slice_deploy() {
+  not_implemented "run-slice-deploy"
 }
 
 not_implemented() {
@@ -401,6 +501,8 @@ main() {
   run_real_phase "configure-forced-key" configure_forced_key
   CURRENT_PHASE="run-slice"
   run_real_phase "run-slice" run_slice
+  CURRENT_PHASE="run-slice-deploy"
+  run_slice_deploy
   CURRENT_PHASE="verify-invariants"
   not_implemented "verify-invariants"
   CURRENT_PHASE="verify-unhealthy-candidate"

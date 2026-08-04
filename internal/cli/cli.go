@@ -41,7 +41,8 @@ type VersionCommand struct {
 	Create VersionCreateCommand `cmd:"create"`
 }
 type VersionCreateCommand struct {
-	JSON bool `help:"render JSON"`
+	Message string `name:"message" short:"m" help:"version message"`
+	JSON    bool   `help:"render JSON"`
 }
 type DeployCommand struct {
 	Version string `arg:"" optional:""`
@@ -68,6 +69,12 @@ func Execute(args []string, in io.Reader, out, errOut io.Writer) error {
 		}
 		return gateway.Bootstrap(args[1], in, out)
 	}
+	if len(args) > 0 && args[0] == "_operation-run" {
+		if len(args) != 2 || args[1] == "" {
+			return fmt.Errorf("usage: ship _operation-run <op-id>")
+		}
+		return gateway.RunOperation(args[1])
+	}
 	var model CLI
 	parser, err := kong.New(&model, kong.Name("ship"), kong.Writers(errOut, errOut))
 	if err != nil {
@@ -79,6 +86,13 @@ func Execute(args []string, in io.Reader, out, errOut io.Writer) error {
 	}
 	if err := ctx.Validate(); err != nil {
 		return err
+	}
+	if strings.HasPrefix(ctx.Command(), "version create") {
+		cwd, err := os.Getwd()
+		if err != nil {
+			return err
+		}
+		return client.RunVersionCreate(client.Config{Target: model.Target, KnownHosts: model.KnownHosts, Identity: model.Identity}, cwd, model.Version.Create.Message, model.Version.Create.JSON, out, errOut)
 	}
 	action, app, actionArgs, jsonOutput := commandInfo(&model, ctx.Command())
 	req, err := client.NewRequest(action, app, actionArgs)
@@ -101,7 +115,7 @@ func commandInfo(c *CLI, command string) (string, string, any, bool) {
 	case strings.HasPrefix(command, "app inspect"):
 		return "app.inspect", c.App.Inspect.Name, protocol.AppInspectArgs{Name: c.App.Inspect.Name}, c.App.Inspect.JSON
 	case strings.HasPrefix(command, "version create"):
-		return "version.create", "", protocol.VersionCreateArgs{}, c.Version.Create.JSON
+		return "version.create", "", protocol.VersionCreateArgs{Message: c.Version.Create.Message}, c.Version.Create.JSON
 	case strings.HasPrefix(command, "deploy"):
 		return "deploy", "", protocol.DeployArgs{Version: c.Deploy.Version}, c.Deploy.JSON
 	case strings.HasPrefix(command, "operation inspect"):
@@ -126,11 +140,35 @@ func render(w io.Writer, result client.Result, jsonOutput bool, action string) e
 			return renderApp(w, app)
 		}
 		if response.Result.Action != "" || response.Result.Status != "" {
+			if action == "operation.inspect" {
+				value, err := protocol.DecodeResult(action, response.Result)
+				if err != nil {
+					return err
+				}
+				return renderOperation(w, value.(protocol.OperationInspectResult))
+			}
 			_, err := fmt.Fprintf(w, "%s: %s\n", response.Result.Action, response.Result.Status)
 			return err
 		}
 	}
 	return fmt.Errorf("invalid typed result")
+}
+
+func renderOperation(w io.Writer, result protocol.OperationInspectResult) error {
+	if result.Active {
+		_, err := fmt.Fprintf(w, "operation: %s\nstage: %s\n", result.Operation, result.Stage)
+		return err
+	}
+	if result.Success != nil && *result.Success {
+		_, err := fmt.Fprintf(w, "operation: %s\nsuccess: true\nversion: %s\nimage: %s\n", result.Operation, result.VersionID, result.ImageDigest)
+		return err
+	}
+	cause := "operation failed"
+	if result.Error != nil {
+		cause = result.Error.Error()
+	}
+	_, err := fmt.Fprintf(w, "operation: %s\nsuccess: false\nstage: %s\nerror: %s\n", result.Operation, result.Stage, cause)
+	return err
 }
 
 func decodeAppResult(action string, result *protocol.Result) (protocol.AppRecordResult, bool) {
@@ -151,6 +189,10 @@ func Main() int { return run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr) }
 
 func run(args []string, in io.Reader, out, errOut io.Writer) int {
 	if err := Execute(args, in, out, errOut); err != nil {
+		var rendered *client.AlreadyRenderedError
+		if errors.As(err, &rendered) {
+			return 1
+		}
 		var envelope *client.EnvelopeError
 		if errors.As(err, &envelope) {
 			return 1

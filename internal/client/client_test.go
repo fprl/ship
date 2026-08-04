@@ -1,15 +1,22 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"ship/internal/protocol"
+	"ship/internal/source"
 )
 
 func TestNewRequestUsesRandomLowercaseBase32AndEmptyDigest(t *testing.T) {
@@ -71,6 +78,214 @@ func TestDoUsesPinnedSSHAndReadsOneResponse(t *testing.T) {
 		}
 	}
 }
+
+func TestDoBodyWritesBytesAndProtocolRoundTrips(t *testing.T) {
+	dir := t.TempDir()
+	inputPath := filepath.Join(dir, "input")
+	script := filepath.Join(dir, "ssh")
+	contents := "#!/bin/sh\ncat > \"$SHIP_TEST_INPUT\"\nprintf '%s\\n' '{\"protocol\":1,\"request_id\":\"response\",\"ok\":true,\"result\":{\"action\":\"version.create\",\"operation\":\"op_test\"}}'\n"
+	if err := os.WriteFile(script, []byte(contents), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SHIP_TEST_INPUT", inputPath)
+	old := SSHCommandPath
+	SSHCommandPath = script
+	t.Cleanup(func() { SSHCommandPath = old })
+	body := []byte("PACK\x00bytes")
+	req, err := NewBodyRequest("version.create", "demo", protocol.VersionCreateArgs{Tree: strings.Repeat("a", 40)}, "git-pack", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DoBody(context.Background(), Config{Target: "root@example", KnownHosts: "known_hosts", Identity: "identity"}, req, body); err != nil {
+		t.Fatal(err)
+	}
+	wire, err := os.ReadFile(inputPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, got, err := protocol.DecodeRequest(wire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if decoded.BodyBytes != int64(len(body)) || decoded.BodySHA256 != req.BodySHA256 || string(got) != string(body) {
+		t.Fatalf("decoded request = %#v, body = %q", decoded, got)
+	}
+}
+
+func TestRunVersionCreateFakeSSHSuccess(t *testing.T) {
+	repo, expected, missing := fakeVersionRepo(t)
+	count := filepath.Join(t.TempDir(), "count")
+	t.Setenv("SHIP_FAKE_SSH", "1")
+	t.Setenv("SHIP_FAKE_EXPECTED", expected)
+	t.Setenv("SHIP_FAKE_MISSING", missing)
+	t.Setenv("SHIP_FAKE_COUNT", count)
+	oldPath := SSHCommandPath
+	SSHCommandPath = fakeSSHBinary(t)
+	t.Cleanup(func() { SSHCommandPath = oldPath })
+	oldInterval, oldDeadline := pollInterval, versionCreateDeadline
+	pollInterval, versionCreateDeadline = time.Millisecond, 10*time.Second
+	t.Cleanup(func() { pollInterval, versionCreateDeadline = oldInterval, oldDeadline })
+	var out bytes.Buffer
+	if err := RunVersionCreate(Config{Target: "root@example", KnownHosts: "known_hosts", Identity: "identity"}, repo, "first", false, &out, &out); err != nil {
+		t.Fatal(err)
+	}
+	got := out.String()
+	if !strings.Contains(got, "building\npublishing\nversion: v_test\nimage: sha256:test\n") {
+		t.Fatalf("output = %q", got)
+	}
+}
+
+func TestRunVersionCreateMissingManifestFailsBeforeSSH(t *testing.T) {
+	repo := t.TempDir()
+	called := filepath.Join(t.TempDir(), "called")
+	ssh := filepath.Join(t.TempDir(), "ssh")
+	if err := os.WriteFile(ssh, []byte("#!/bin/sh\nprintf called > \"$SHIP_FAKE_CALLED\"\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SHIP_FAKE_CALLED", called)
+	oldPath := SSHCommandPath
+	SSHCommandPath = ssh
+	t.Cleanup(func() { SSHCommandPath = oldPath })
+	var out bytes.Buffer
+	err := RunVersionCreate(Config{Target: "root@example", KnownHosts: "known_hosts", Identity: "identity"}, repo, "first", false, &out, &out)
+	var manifestErr *ManifestError
+	if !errors.As(err, &manifestErr) || !strings.Contains(err.Error(), "manifest: app.toml") {
+		t.Fatalf("error = %T %v, want named manifest error", err, err)
+	}
+	if _, statErr := os.Stat(called); !os.IsNotExist(statErr) {
+		t.Fatalf("ssh was called, marker stat error = %v", statErr)
+	}
+}
+
+func TestRunVersionCreateInvalidManifestRendersValidationErrors(t *testing.T) {
+	repo := t.TempDir()
+	if err := os.WriteFile(filepath.Join(repo, "app.toml"), []byte("app = \"Bad\"\nunknown = true\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	err := RunVersionCreate(Config{}, repo, "first", false, &out, &out)
+	if err == nil || !strings.Contains(err.Error(), "manifest: app.toml: invalid configuration:") || !strings.Contains(err.Error(), "app: must be a lowercase slug") || !strings.Contains(err.Error(), "unknown: unknown field") {
+		t.Fatalf("error = %v, want readable manifest validation errors", err)
+	}
+}
+
+func TestRunVersionCreateFakeSSHFailureMapsTerminalError(t *testing.T) {
+	repo, expected, missing := fakeVersionRepo(t)
+	count := filepath.Join(t.TempDir(), "count")
+	t.Setenv("SHIP_FAKE_SSH", "1")
+	t.Setenv("SHIP_FAKE_EXPECTED", expected)
+	t.Setenv("SHIP_FAKE_MISSING", missing)
+	t.Setenv("SHIP_FAKE_COUNT", count)
+	t.Setenv("SHIP_FAKE_FAIL", "1")
+	t.Cleanup(func() { _ = os.Unsetenv("SHIP_FAKE_FAIL") })
+	oldPath := SSHCommandPath
+	SSHCommandPath = fakeSSHBinary(t)
+	t.Cleanup(func() { SSHCommandPath = oldPath })
+	oldInterval, oldDeadline := pollInterval, versionCreateDeadline
+	pollInterval, versionCreateDeadline = time.Millisecond, 10*time.Second
+	t.Cleanup(func() { pollInterval, versionCreateDeadline = oldInterval, oldDeadline })
+	var out bytes.Buffer
+	err := RunVersionCreate(Config{Target: "root@example", KnownHosts: "known_hosts", Identity: "identity"}, repo, "first", false, &out, &out)
+	var rendered *AlreadyRenderedError
+	if !errors.As(err, &rendered) {
+		t.Fatalf("error = %T %v", err, err)
+	}
+	if !strings.Contains(out.String(), "build_failed: image build failed") || !strings.Contains(out.String(), "stage: publish") {
+		t.Fatalf("failure output = %q", out.String())
+	}
+}
+
+func fakeVersionRepo(t *testing.T) (string, string, string) {
+	t.Helper()
+	repo := t.TempDir()
+	for _, args := range [][]string{{"init", "-q"}, {"config", "user.email", "test@example"}, {"config", "user.name", "Test"}} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repo
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, output)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(repo, "Dockerfile"), []byte("FROM scratch\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "app.toml"), []byte("app = \"slice\"\nbox = \"box.example.com\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "main.txt"), []byte("hello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	captured, err := source.CaptureContext(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = captured.Close() })
+	missing := captured.ObjectIDs[0]
+	pack, err := captured.WritePack([]string{missing})
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := filepath.Join(t.TempDir(), "expected.pack")
+	if err := os.WriteFile(expected, pack, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return repo, expected, missing
+}
+
+func fakeSSHBinary(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "ssh")
+	script := "#!/bin/sh\nexec \"$SHIP_TEST_BIN\" -test.run=TestFakeSSHProcess\n"
+	if err := os.WriteFile(path, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SHIP_TEST_BIN", os.Args[0])
+	return path
+}
+
+func TestFakeSSHProcess(t *testing.T) {
+	if os.Getenv("SHIP_FAKE_SSH") != "1" {
+		return
+	}
+	data, err := io.ReadAll(os.Stdin)
+	if err != nil {
+		os.Exit(2)
+	}
+	req, body, err := protocol.DecodeRequest(data)
+	if err != nil {
+		os.Exit(3)
+	}
+	if req.App != "slice" {
+		os.Exit(5)
+	}
+	respond := func(result *protocol.Result) {
+		_ = protocol.EncodeResponse(os.Stdout, protocol.Response{Protocol: protocol.Version, RequestID: req.RequestID, OK: true, Result: result})
+	}
+	switch req.Action {
+	case "source.negotiate":
+		respond(&protocol.Result{Missing: []string{os.Getenv("SHIP_FAKE_MISSING")}})
+	case "version.create":
+		expected, _ := os.ReadFile(os.Getenv("SHIP_FAKE_EXPECTED"))
+		if !bytes.Equal(expected, body) {
+			os.Exit(4)
+		}
+		respond(&protocol.Result{Operation: "op_test"})
+	case "operation.inspect":
+		countPath := os.Getenv("SHIP_FAKE_COUNT")
+		countBytes, _ := os.ReadFile(countPath)
+		count, _ := strconv.Atoi(string(countBytes))
+		_ = os.WriteFile(countPath, []byte(strconv.Itoa(count+1)), 0o600)
+		if os.Getenv("SHIP_FAKE_FAIL") == "1" {
+			respond(&protocol.Result{Operation: "op_test", Action: "version.create", Stage: "publish", Success: boolPtr(false), Error: &protocol.Error{Code: "build_failed", Message: "image build failed"}})
+		} else if count < 2 {
+			respond(&protocol.Result{Operation: "op_test", Action: "version.create", Active: true, Stage: "building"})
+		} else {
+			respond(&protocol.Result{Operation: "op_test", Action: "version.create", Stage: "publishing", Success: boolPtr(true), VersionID: "v_test", ImageDigest: "sha256:test"})
+		}
+	}
+	os.Exit(0)
+}
+
+func boolPtr(value bool) *bool { return &value }
 
 func TestDoNamesMissingConnectionSettings(t *testing.T) {
 	_, err := Do(context.Background(), Config{}, protocol.Request{})

@@ -2,16 +2,19 @@ package records
 
 import (
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
+
+	"ship/internal/protocol"
 )
 
 func testVersion() Version {
-	v := Version{Schema: 1, ID: "v_1", App: "a_shop", CreatedAt: testTime(), Actor: "m_alice", Sponsor: "m_alice", SourceTree: "0123456789012345678901234567890123456789", ClientVersion: "ship/test", ImageDigest: "sha256:" + hex.EncodeToString(make([]byte, 32)), Process: Process{Name: "web", CommandForm: "shell", Shell: "./start", Port: 8080}, Routes: []Route{{Name: "default", Host: "shop.example.com", Path: "/", Process: "web"}}, Vars: map[string]string{"B": "2", "A": "1"}}
+	v := Version{Schema: 1, ID: "v_1", App: "a_shop", CreatedAt: protocol.NewTimestamp(testTime()), Actor: "m_alice", Sponsor: "m_alice", SourceTree: "0123456789012345678901234567890123456789", ClientVersion: "ship/test", ImageDigest: "sha256:" + hex.EncodeToString(make([]byte, 32)), Process: Process{Name: "web", CommandForm: "shell", Shell: "./start", Port: 8080}, Routes: []Route{{Name: "default", Host: "shop.example.com", Path: "/", Process: "web"}}, Vars: map[string]string{"B": "2", "A": "1"}}
 	v.SpecDigest, _ = VersionSpecDigest(v)
 	return v
 }
@@ -19,11 +22,40 @@ func testVersion() Version {
 func testTime() time.Time { return time.Date(2026, 8, 4, 12, 0, 0, 123456789, time.UTC) }
 
 func testMember() Member {
-	return Member{Schema: 1, ID: "m_alice", Name: "alice", Role: "owner", CreatedAt: testTime(), PublicKeyFingerprints: []string{"SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}}
+	return Member{Schema: 1, ID: "m_alice", Name: "alice", Role: "owner", CreatedAt: protocol.NewTimestamp(testTime()), PublicKeyFingerprints: []string{"SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}}
 }
 
 func testApp() App {
-	return App{Schema: 1, ID: "a_shop", Name: "shop", CreatedAt: testTime(), Creator: "m_alice", Sponsor: "m_alice"}
+	return App{Schema: 1, ID: "a_shop", Name: "shop", CreatedAt: protocol.NewTimestamp(testTime()), Creator: "m_alice", Sponsor: "m_alice"}
+}
+
+func TestRecordAndProtocolResultUseIdenticalCreatedAtEncoding(t *testing.T) {
+	instant := time.Date(2026, 8, 4, 12, 0, 0, 123456780, time.UTC)
+	app := App{Schema: 1, ID: "a_shop", Name: "shop", CreatedAt: protocol.NewTimestamp(instant), Creator: "m_alice", Sponsor: "m_alice"}
+	result := protocol.AppRecordResult{ID: app.ID, Name: app.Name, CreatedAt: protocol.NewTimestamp(instant), Creator: app.Creator, Sponsor: app.Sponsor}
+	var recordJSON, resultJSON struct {
+		CreatedAt string `json:"created_at"`
+	}
+	appBytes, err := json.Marshal(app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resultBytes, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(appBytes, &recordJSON); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(resultBytes, &resultJSON); err != nil {
+		t.Fatal(err)
+	}
+	if recordJSON.CreatedAt != resultJSON.CreatedAt {
+		t.Fatalf("record created_at = %q, result created_at = %q", recordJSON.CreatedAt, resultJSON.CreatedAt)
+	}
+	if recordJSON.CreatedAt != "2026-08-04T12:00:00.123456780Z" {
+		t.Fatalf("created_at = %q", recordJSON.CreatedAt)
+	}
 }
 
 func TestStrictReaderRejectsInvalidDocuments(t *testing.T) {
@@ -191,14 +223,14 @@ func TestOperationRoundTripIDAndImmutability(t *testing.T) {
 	if len(id) < 8 || !operationIDPattern.MatchString(id) {
 		t.Fatalf("operation ID = %q", id)
 	}
-	r := OperationRequest{Schema: 1, ID: id, Action: "version.create", App: "a_shop", Actor: "m_alice", Sponsor: "m_alice", CreatedAt: testTime(), Tree: "0123456789012345678901234567890123456789"}
+	r := OperationRequest{Schema: 1, ID: id, Action: "version.create", App: "a_shop", Actor: "m_alice", Sponsor: "m_alice", CreatedAt: protocol.NewTimestamp(testTime()), Tree: "0123456789012345678901234567890123456789"}
 	if err := CreateOperationRequest(root, r); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := LoadOperationRequest(root, id); err != nil || got.ID != id {
 		t.Fatalf("request = %#v, %v", got, err)
 	}
-	res := OperationResult{Schema: 1, ID: id, Action: r.Action, Success: true, StartTime: testTime(), EndTime: testTime().Add(time.Second), Stage: "complete", Payload: OperationPayload{VersionID: "v_1"}}
+	res := OperationResult{Schema: 1, ID: id, Action: r.Action, Success: true, StartTime: protocol.NewTimestamp(testTime()), EndTime: protocol.NewTimestamp(testTime().Add(time.Second)), Stage: "complete", Payload: OperationPayload{VersionID: "v_1"}}
 	if err := WriteOperationResult(root, res); err != nil {
 		t.Fatal(err)
 	}

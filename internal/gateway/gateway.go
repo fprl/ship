@@ -9,15 +9,27 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
 	"ship/internal/protocol"
 	"ship/internal/records"
+	"ship/internal/version"
 )
 
 const defaultStorageRoot = "/var/lib/ship"
-const maxGatewayInput = protocol.MaxHeaderBytes + 4096
+const maxGatewayInput = protocol.MaxHeaderBytes + protocol.MaxBodyBytes
+
+var objectIDRE = regexp.MustCompile(`^[0-9a-fA-F]{40}$|^[0-9a-fA-F]{64}$`)
+
+// systemdRun is the only gateway-owned external runner. Tests replace it to
+// verify launch ordering without requiring systemd on the development host.
+var systemdRun = func(args ...string) error {
+	return exec.Command("systemd-run", args...).Run()
+}
 
 var authorizedKeysFile = "/etc/ship/authorized_keys"
 
@@ -30,7 +42,7 @@ func Run(identityID string, stdin io.Reader, stdout io.Writer) error {
 	if err != nil {
 		return protocol.EncodeResponse(stdout, failure("unknown", protocol.CodeProtocolViolation, "invalid request"))
 	}
-	req, _, err := protocol.DecodeRequest(data)
+	req, body, err := protocol.DecodeRequest(data)
 	if err != nil {
 		return protocol.EncodeResponse(stdout, failure("unknown", errorCode(err), safeError(err)))
 	}
@@ -40,7 +52,7 @@ func Run(identityID string, stdin io.Reader, stdout io.Writer) error {
 		return protocol.EncodeResponse(stdout, failure(req.RequestID, protocol.CodeUnauthorized, "identity is not authorized"))
 	}
 
-	response := dispatch(root, member, req)
+	response := dispatch(root, member, req, body)
 	return protocol.EncodeResponse(stdout, response)
 }
 
@@ -50,6 +62,10 @@ func storageRoot() string {
 	}
 	return defaultStorageRoot
 }
+
+// RunOperation is the stable transient-unit entry point. The CLI invokes this
+// from `ship _operation-run <operation-id>`.
+func RunOperation(operationID string) error { return version.RunOperation(operationID) }
 
 func readBounded(r io.Reader, limit int) ([]byte, error) {
 	b, err := io.ReadAll(io.LimitReader(r, int64(limit)+1))
@@ -62,14 +78,14 @@ func readBounded(r io.Reader, limit int) ([]byte, error) {
 	return b, nil
 }
 
-func dispatch(root string, member records.Member, req protocol.Request) protocol.Response {
+func dispatch(root string, member records.Member, req protocol.Request, body []byte) protocol.Response {
 	switch req.Action {
 	case "app.create":
 		args := req.TypedArgs().(*protocol.AppCreateArgs)
 		if records.AppID(args.Name) == "" {
 			return failure(req.RequestID, protocol.CodeInvalidName, "invalid App name")
 		}
-		now := time.Now().UTC()
+		now := protocol.NewTimestamp(time.Now().UTC())
 		a := records.App{Schema: 1, ID: records.AppID(args.Name), Name: args.Name, CreatedAt: now, Creator: member.ID, Sponsor: member.ID}
 		if err := records.CreateApp(root, a); err != nil {
 			if errors.Is(err, records.ErrAlreadyExists) {
@@ -91,11 +107,188 @@ func dispatch(root string, member records.Member, req protocol.Request) protocol
 			return failure(req.RequestID, protocol.CodeNotFound, "App not found")
 		}
 		return protocol.NewAppResult(req.RequestID, protocol.AppRecordResult{ID: a.ID, Name: a.Name, CreatedAt: a.CreatedAt, Creator: a.Creator, Sponsor: a.Sponsor})
-	case "version.create", "deploy", "operation.inspect":
+	case "source.negotiate":
+		args := req.TypedArgs().(*protocol.SourceNegotiateArgs)
+		missing, err := negotiateSource(root, args.Objects)
+		if err != nil {
+			return failure(req.RequestID, protocol.CodeProtocolViolation, "source negotiation failed")
+		}
+		return protocol.Response{Protocol: protocol.Version, RequestID: req.RequestID, OK: true, Result: &protocol.Result{Missing: missing}}
+	case "version.create":
+		args := req.TypedArgs().(*protocol.VersionCreateArgs)
+		return createVersion(root, member, req, *args, body)
+	case "operation.inspect":
+		args := req.TypedArgs().(*protocol.OperationInspectArgs)
+		return inspectOperation(root, req.RequestID, args.Operation)
+	case "deploy":
 		return protocol.NewNotImplemented(req.RequestID, req.Action)
 	default:
 		return failure(req.RequestID, protocol.CodeUnsupported, "action is not supported")
 	}
+}
+
+func negotiateSource(root string, offered []string) ([]string, error) {
+	store, err := ensureObjectStore(root)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, len(offered))
+	seen := make(map[string]struct{}, len(offered))
+	for _, id := range offered {
+		id = strings.ToLower(id)
+		if !objectIDRE.MatchString(id) {
+			return nil, fmt.Errorf("invalid object ID %q", id)
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		return []string{}, nil
+	}
+	cmd := exec.Command("git", "--git-dir="+store, "cat-file", "--batch-check")
+	cmd.Stdin = strings.NewReader(strings.Join(ids, "\n") + "\n")
+	var out, stderr bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("git cat-file: %w: %s", err, strings.TrimSpace(stderr.String()))
+	}
+	missing := make([]string, 0)
+	for i, line := range strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 || fields[0] != ids[i] {
+			return nil, errors.New("invalid cat-file response")
+		}
+		if fields[1] == "missing" {
+			missing = append(missing, ids[i])
+		}
+	}
+	return missing, nil
+}
+
+func ensureObjectStore(root string) (string, error) {
+	sourceRoot := filepath.Join(root, "source")
+	if err := os.MkdirAll(sourceRoot, 0700); err != nil {
+		return "", err
+	}
+	store := filepath.Join(sourceRoot, "objects")
+	if info, err := os.Stat(store); err == nil {
+		if !info.IsDir() {
+			return "", errors.New("source object store is not a directory")
+		}
+		if err := os.Chmod(store, 0700); err != nil {
+			return "", err
+		}
+		return store, nil
+	} else if !os.IsNotExist(err) {
+		return "", err
+	}
+	if err := os.Mkdir(store, 0700); err != nil && !os.IsExist(err) {
+		return "", err
+	}
+	if info, err := os.Stat(store); err != nil || !info.IsDir() {
+		if err == nil {
+			err = errors.New("source object store is not a directory")
+		}
+		return "", err
+	}
+	if err := os.Chmod(store, 0700); err != nil {
+		return "", err
+	}
+	if _, err := os.Stat(filepath.Join(store, "HEAD")); err == nil {
+		return store, nil
+	}
+	if err := exec.Command("git", "init", "--bare", "--quiet", store).Run(); err != nil {
+		return "", err
+	}
+	return store, nil
+}
+
+func createVersion(root string, member records.Member, req protocol.Request, args protocol.VersionCreateArgs, body []byte) protocol.Response {
+	appID := records.AppID(req.App)
+	if appID == "" {
+		return failure(req.RequestID, protocol.CodeInvalidName, "invalid App name")
+	}
+	if _, err := records.LoadApp(root, req.App); err != nil {
+		return failure(req.RequestID, protocol.CodeNotFound, "App not found")
+	}
+	opID, err := records.NewOperationID()
+	if err != nil {
+		return failure(req.RequestID, protocol.CodeProtocolViolation, "could not allocate operation")
+	}
+	request := records.OperationRequest{
+		Schema: 1, ID: opID, Action: "version.create", App: appID,
+		Actor: member.ID, Sponsor: member.ID, CreatedAt: protocol.NewTimestamp(time.Now().UTC()),
+		Tree: args.Tree, Message: args.Message, BodySHA256: req.BodySHA256,
+	}
+	if err := records.CreateOperationRequest(root, request); err != nil {
+		return failure(req.RequestID, protocol.CodeProtocolViolation, "could not persist operation")
+	}
+	opDir := filepath.Join(root, "operations", opID)
+	cleanup := func() { _ = os.RemoveAll(opDir) }
+	if len(body) != 0 {
+		if err := writeStaging(filepath.Join(opDir, "staging.pack"), body); err != nil {
+			cleanup()
+			return failure(req.RequestID, protocol.CodeProtocolViolation, "could not stage source pack")
+		}
+	}
+	unit := "ship-op-" + opID + ".service"
+	if err := systemdRun("--unit="+unit, "/usr/local/bin/ship", "_operation-run", opID); err != nil {
+		cleanup()
+		return failure(req.RequestID, protocol.CodeProtocolViolation, "could not launch operation")
+	}
+	return protocol.Response{Protocol: protocol.Version, RequestID: req.RequestID, OK: true, Result: &protocol.Result{Operation: opID}}
+}
+
+func writeStaging(path string, body []byte) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	ok := false
+	defer func() {
+		if !ok {
+			_ = f.Close()
+			_ = os.Remove(path)
+		}
+	}()
+	if _, err := f.Write(body); err != nil {
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	ok = true
+	return nil
+}
+
+func inspectOperation(root, requestID, operationID string) protocol.Response {
+	request, err := records.LoadOperationRequest(root, operationID)
+	if err != nil {
+		return failure(requestID, protocol.CodeNotFound, "operation not found")
+	}
+	result, err := records.LoadOperationResult(root, operationID)
+	if errors.Is(err, records.ErrNotFound) {
+		return protocol.Response{Protocol: protocol.Version, RequestID: requestID, OK: true, Result: &protocol.Result{Operation: operationID, Action: request.Action, Active: true}}
+	}
+	if err != nil {
+		return failure(requestID, protocol.CodeProtocolViolation, "could not inspect operation")
+	}
+	resultError := (*protocol.Error)(nil)
+	if result.Error != nil {
+		resultError = &protocol.Error{Code: result.Error.Code, Message: result.Error.Message}
+	}
+	success := result.Success
+	return protocol.Response{Protocol: protocol.Version, RequestID: requestID, OK: true, Result: &protocol.Result{
+		Operation: operationID, Action: result.Action, Stage: result.Stage, Active: false,
+		Success: &success, Error: resultError, VersionID: result.Payload.VersionID, ImageDigest: result.Payload.ImageDigest,
+	}}
 }
 
 func failure(requestID, code, message string) protocol.Response {
@@ -134,7 +327,7 @@ func Bootstrap(slug string, stdin io.Reader, stdout io.Writer) error {
 	hash := sha256.Sum256(blob)
 	fingerprint := "SHA256:" + base64.RawStdEncoding.EncodeToString(hash[:])
 	root := storageRoot()
-	m := records.Member{Schema: 1, ID: id, Name: slug, Role: "owner", CreatedAt: time.Now().UTC(), PublicKeyFingerprints: []string{fingerprint}}
+	m := records.Member{Schema: 1, ID: id, Name: slug, Role: "owner", CreatedAt: protocol.NewTimestamp(time.Now().UTC()), PublicKeyFingerprints: []string{fingerprint}}
 	if err := records.CreateMember(root, m); err != nil {
 		if errors.Is(err, records.ErrAlreadyExists) {
 			return fmt.Errorf("member %s already exists", id)

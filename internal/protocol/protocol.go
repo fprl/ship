@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"strings"
-	"time"
 	"unicode/utf8"
 )
 
@@ -80,7 +79,7 @@ func (r Request) TypedArgs() ActionArgs { return r.parsedArgs }
 type AppRecordResult struct {
 	ID        string    `json:"id"`
 	Name      string    `json:"name"`
-	CreatedAt time.Time `json:"created_at"`
+	CreatedAt Timestamp `json:"created_at"`
 	Creator   string    `json:"creator"`
 	Sponsor   string    `json:"sponsor"`
 }

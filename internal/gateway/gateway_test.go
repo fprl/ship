@@ -3,10 +3,13 @@ package gateway
 import (
 	"bytes"
 	"crypto/ed25519"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -33,7 +36,7 @@ func TestAppCreateInspectAndDuplicate(t *testing.T) {
 		t.Fatalf("stored App = %#v, err=%v", a, err)
 	}
 	inspect := run(t, "m_bootstrap", request(t, "app.inspect", "demo", protocol.AppInspectArgs{Name: "demo"}))
-	if !inspect.OK || inspect.Result.ID != a.ID || !inspect.Result.CreatedAt.Equal(a.CreatedAt) {
+	if !inspect.OK || inspect.Result.ID != a.ID || !inspect.Result.CreatedAt.Equal(a.CreatedAt.Time) {
 		t.Fatalf("inspect response = %#v, stored=%#v", inspect, a)
 	}
 	duplicate := run(t, "m_bootstrap", create)
@@ -105,7 +108,7 @@ func fixedEd25519PublicKey() ed25519.PublicKey {
 }
 
 func owner(id, name string) records.Member {
-	return records.Member{Schema: 1, ID: id, Name: name, Role: "owner", CreatedAt: fixedTime(), PublicKeyFingerprints: []string{"SHA256:AA"}}
+	return records.Member{Schema: 1, ID: id, Name: name, Role: "owner", CreatedAt: protocol.NewTimestamp(fixedTime()), PublicKeyFingerprints: []string{"SHA256:AA"}}
 }
 
 func fixedTime() (t time.Time) { return time.Date(2026, 1, 1, 0, 0, 0, 1, time.UTC) }
@@ -134,6 +137,157 @@ func run(t *testing.T, identity string, data []byte) protocol.Response {
 		t.Fatal(err)
 	}
 	return resp
+}
+
+func TestSourceNegotiateBatchesAgainstBareStore(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("SHIP_STORAGE_ROOT", root)
+	if err := records.CreateMember(root, owner("m_bootstrap", "bootstrap")); err != nil {
+		t.Fatal(err)
+	}
+	store := filepath.Join(root, "source", "objects")
+	if err := os.MkdirAll(filepath.Dir(store), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := exec.Command("git", "init", "--bare", "--quiet", store).Run(); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("git", "--git-dir="+store, "hash-object", "-w", "--stdin")
+	cmd.Stdin = strings.NewReader("present")
+	present, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	presentID := strings.TrimSpace(string(present))
+	missingID := strings.Repeat("a", 40)
+	resp := run(t, "m_bootstrap", request(t, "source.negotiate", "demo", protocol.SourceNegotiateArgs{Objects: []string{presentID, missingID, presentID}}))
+	if !resp.OK || len(resp.Result.Missing) != 1 || resp.Result.Missing[0] != missingID {
+		t.Fatalf("negotiate response = %#v", resp)
+	}
+	info, err := os.Stat(store)
+	if err != nil {
+		t.Fatalf("object store stat: %v", err)
+	}
+	if info.Mode().Perm() != 0700 {
+		t.Fatalf("object store mode = %v", info.Mode().Perm())
+	}
+}
+
+func TestVersionCreatePersistsRequestBeforeLaunchAndStagesExactBody(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("SHIP_STORAGE_ROOT", root)
+	if err := records.CreateMember(root, owner("m_bootstrap", "bootstrap")); err != nil {
+		t.Fatal(err)
+	}
+	if err := records.CreateApp(root, records.App{Schema: 1, ID: "a_demo", Name: "demo", CreatedAt: protocol.NewTimestamp(fixedTime()), Creator: "m_bootstrap", Sponsor: "m_bootstrap"}); err != nil {
+		t.Fatal(err)
+	}
+	body := []byte("pack bytes are staged exactly")
+	old := systemdRun
+	t.Cleanup(func() { systemdRun = old })
+	var launched string
+	systemdRun = func(args ...string) error {
+		if len(args) != 4 || !strings.HasPrefix(args[0], "--unit=ship-op-op_") || !strings.HasSuffix(args[0], ".service") || args[1] != "/usr/local/bin/ship" || args[2] != "_operation-run" {
+			t.Fatalf("systemd-run args = %#v", args)
+		}
+		launched = args[3]
+		r, err := records.LoadOperationRequest(root, launched)
+		if err != nil || r.App != "a_demo" {
+			t.Fatalf("request was not persisted before launch: %#v, %v", r, err)
+		}
+		got, err := os.ReadFile(filepath.Join(root, "operations", launched, "staging.pack"))
+		if err != nil || !bytes.Equal(got, body) {
+			t.Fatalf("staging during launch = %q, err=%v", got, err)
+		}
+		return nil
+	}
+	resp := run(t, "m_bootstrap", bodyRequest(t, "version.create", "demo", protocol.VersionCreateArgs{Tree: strings.Repeat("b", 40)}, body))
+	if !resp.OK || resp.Result.Operation != launched {
+		t.Fatalf("version.create response = %#v", resp)
+	}
+	got, err := os.ReadFile(filepath.Join(root, "operations", launched, "staging.pack"))
+	if err != nil || !bytes.Equal(got, body) {
+		t.Fatalf("staging after launch = %q, err=%v", got, err)
+	}
+}
+
+func TestVersionCreateZeroBodyDoesNotCreateStagingFile(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("SHIP_STORAGE_ROOT", root)
+	if err := records.CreateMember(root, owner("m_bootstrap", "bootstrap")); err != nil {
+		t.Fatal(err)
+	}
+	if err := records.CreateApp(root, records.App{Schema: 1, ID: "a_demo", Name: "demo", CreatedAt: protocol.NewTimestamp(fixedTime()), Creator: "m_bootstrap", Sponsor: "m_bootstrap"}); err != nil {
+		t.Fatal(err)
+	}
+	old := systemdRun
+	t.Cleanup(func() { systemdRun = old })
+	var operation string
+	systemdRun = func(args ...string) error { operation = args[3]; return nil }
+	resp := run(t, "m_bootstrap", bodyRequest(t, "version.create", "demo", protocol.VersionCreateArgs{Tree: strings.Repeat("c", 40)}, nil))
+	if !resp.OK {
+		t.Fatalf("version.create response = %#v", resp)
+	}
+	if operation == "" {
+		t.Fatal("systemd runner was not called")
+	}
+	if _, err := os.Stat(filepath.Join(root, "operations", operation, "staging.pack")); !os.IsNotExist(err) {
+		t.Fatalf("zero body staging stat err = %v", err)
+	}
+}
+
+func TestOperationInspectActiveTerminalAndUnknown(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("SHIP_STORAGE_ROOT", root)
+	if err := records.CreateMember(root, owner("m_bootstrap", "bootstrap")); err != nil {
+		t.Fatal(err)
+	}
+	if err := records.CreateApp(root, records.App{Schema: 1, ID: "a_demo", Name: "demo", CreatedAt: protocol.NewTimestamp(fixedTime()), Creator: "m_bootstrap", Sponsor: "m_bootstrap"}); err != nil {
+		t.Fatal(err)
+	}
+	old := systemdRun
+	t.Cleanup(func() { systemdRun = old })
+	var operation string
+	systemdRun = func(args ...string) error { operation = args[3]; return nil }
+	active := run(t, "m_bootstrap", bodyRequest(t, "version.create", "demo", protocol.VersionCreateArgs{Tree: strings.Repeat("d", 40)}, nil))
+	if !active.OK {
+		t.Fatalf("create response = %#v", active)
+	}
+	inspected := run(t, "m_bootstrap", request(t, "operation.inspect", "", protocol.OperationInspectArgs{Operation: operation}))
+	if !inspected.OK || !inspected.Result.Active || inspected.Result.Action != "version.create" {
+		t.Fatalf("active inspect = %#v", inspected)
+	}
+	now := time.Now().UTC()
+	if err := records.WriteOperationResult(root, records.OperationResult{Schema: 1, ID: operation, Action: "version.create", Success: false, StartTime: protocol.NewTimestamp(now), EndTime: protocol.NewTimestamp(now.Add(time.Second)), Stage: "build", Error: &records.OperationError{Code: "build_failed", Message: "build failed"}}); err != nil {
+		t.Fatal(err)
+	}
+	terminal := run(t, "m_bootstrap", request(t, "operation.inspect", "", protocol.OperationInspectArgs{Operation: operation}))
+	if !terminal.OK || terminal.Result.Active || terminal.Result.Stage != "build" || terminal.Result.Success == nil || *terminal.Result.Success {
+		t.Fatalf("terminal inspect = %#v", terminal)
+	}
+	unknown := run(t, "m_bootstrap", request(t, "operation.inspect", "", protocol.OperationInspectArgs{Operation: "op_aaaaaaaa"}))
+	if unknown.OK || unknown.Error.Code != protocol.CodeNotFound {
+		t.Fatalf("unknown inspect = %#v", unknown)
+	}
+}
+
+func bodyRequest(t *testing.T, action, app string, args any, body []byte) []byte {
+	t.Helper()
+	req, err := client.NewRequest(action, app, args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if action == "version.create" {
+		req.BodyKind = "git-pack"
+	}
+	req.BodyBytes = int64(len(body))
+	digest := sha256.Sum256(body)
+	req.BodySHA256 = hex.EncodeToString(digest[:])
+	header, err := json.Marshal(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return append(append(header, '\n'), body...)
 }
 
 func sshBlob(typ string, key []byte) []byte {

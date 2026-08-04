@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+	"ship/internal/protocol"
 )
 
 var (
@@ -25,46 +26,22 @@ var (
 var slugPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
 
 type App struct {
-	Schema    int       `json:"schema"`
-	ID        string    `json:"id"`
-	Name      string    `json:"name"`
-	CreatedAt time.Time `json:"created_at"`
-	Creator   string    `json:"creator"`
-	Sponsor   string    `json:"sponsor"`
+	Schema    int                `json:"schema"`
+	ID        string             `json:"id"`
+	Name      string             `json:"name"`
+	CreatedAt protocol.Timestamp `json:"created_at"`
+	Creator   string             `json:"creator"`
+	Sponsor   string             `json:"sponsor"`
 }
 
 type Member struct {
-	Schema                int       `json:"schema"`
-	ID                    string    `json:"id"`
-	Name                  string    `json:"name"`
-	Role                  string    `json:"role"`
-	CreatedAt             time.Time `json:"created_at"`
-	PublicKeyFingerprints []string  `json:"public_key_fingerprints"`
+	Schema                int                `json:"schema"`
+	ID                    string             `json:"id"`
+	Name                  string             `json:"name"`
+	Role                  string             `json:"role"`
+	CreatedAt             protocol.Timestamp `json:"created_at"`
+	PublicKeyFingerprints []string           `json:"public_key_fingerprints"`
 }
-
-func (a App) MarshalJSON() ([]byte, error) {
-	return json.Marshal(struct {
-		Schema    int    `json:"schema"`
-		ID        string `json:"id"`
-		Name      string `json:"name"`
-		CreatedAt string `json:"created_at"`
-		Creator   string `json:"creator"`
-		Sponsor   string `json:"sponsor"`
-	}{a.Schema, a.ID, a.Name, formatTime(a.CreatedAt), a.Creator, a.Sponsor})
-}
-
-func (m Member) MarshalJSON() ([]byte, error) {
-	return json.Marshal(struct {
-		Schema                int      `json:"schema"`
-		ID                    string   `json:"id"`
-		Name                  string   `json:"name"`
-		Role                  string   `json:"role"`
-		CreatedAt             string   `json:"created_at"`
-		PublicKeyFingerprints []string `json:"public_key_fingerprints"`
-	}{m.Schema, m.ID, m.Name, m.Role, formatTime(m.CreatedAt), m.PublicKeyFingerprints})
-}
-
-func formatTime(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05.000000000Z07:00") }
 
 func validSlug(s string) bool { return slugPattern.MatchString(s) }
 
@@ -89,7 +66,7 @@ func validateID(id, prefix string) (string, error) {
 	return strings.TrimPrefix(id, prefix), nil
 }
 
-func validateTime(t time.Time) error {
+func validateTime(t protocol.Timestamp) error {
 	if t.IsZero() || t.Location() != time.UTC || t.Nanosecond() == 0 {
 		return errors.New("created_at must be UTC RFC 3339 with fractional seconds")
 	}
