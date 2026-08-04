@@ -1,44 +1,56 @@
 package cli
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"github.com/alecthomas/kong"
+	"ship/internal/client"
 	"ship/internal/protocol"
 )
 
 type CLI struct {
-	App       AppCommand       `cmd:"app"`
-	Version   VersionCommand   `cmd:"version"`
-	Deploy    DeployCommand    `cmd:"deploy"`
-	Operation OperationCommand `cmd:"operation"`
+	Target     string           `name:"target" env:"SHIP_TARGET" help:"SSH target, for example root@203.0.113.7"`
+	KnownHosts string           `name:"known-hosts" env:"SHIP_KNOWN_HOSTS" help:"pinned known_hosts file"`
+	Identity   string           `name:"identity" env:"SHIP_IDENTITY" help:"product private key"`
+	App        AppCommand       `cmd:"app"`
+	Version    VersionCommand   `cmd:"version"`
+	Deploy     DeployCommand    `cmd:"deploy"`
+	Operation  OperationCommand `cmd:"operation"`
 }
+
 type AppCommand struct {
 	Create  AppCreateCommand  `cmd:"create"`
 	Inspect AppInspectCommand `cmd:"inspect"`
 }
 type AppCreateCommand struct {
 	Name string `arg:""`
+	JSON bool   `help:"render JSON"`
 }
 type AppInspectCommand struct {
 	Name string `arg:""`
-	JSON bool   `help:"render JSON" name:"json"`
+	JSON bool   `help:"render JSON"`
 }
 type VersionCommand struct {
 	Create VersionCreateCommand `cmd:"create"`
 }
-type VersionCreateCommand struct{}
+type VersionCreateCommand struct {
+	JSON bool `help:"render JSON"`
+}
 type DeployCommand struct {
 	Version string `arg:"" optional:""`
+	JSON    bool   `help:"render JSON"`
 }
 type OperationCommand struct {
 	Inspect OperationInspectCommand `cmd:"inspect"`
 }
 type OperationInspectCommand struct {
 	Operation string `arg:""`
-	JSON      bool   `name:"json"`
+	JSON      bool   `help:"render JSON"`
 }
 
 func Execute(args []string, in io.Reader, out, errOut io.Writer) error {
@@ -60,32 +72,43 @@ func Execute(args []string, in io.Reader, out, errOut io.Writer) error {
 	if err := ctx.Validate(); err != nil {
 		return err
 	}
-	action, requestID, jsonOutput := commandInfo(&model, ctx.Command())
-	response := protocol.NewNotImplemented(requestID, action)
-	return render(out, response, jsonOutput)
+	action, app, actionArgs, jsonOutput := commandInfo(&model, ctx.Command())
+	req, err := client.NewRequest(action, app, actionArgs)
+	if err != nil {
+		return err
+	}
+	result, transportErr := client.Do(context.Background(), client.Config{Target: model.Target, KnownHosts: model.KnownHosts, Identity: model.Identity}, req)
+	if result.Raw != nil {
+		if err := render(out, result, jsonOutput); err != nil {
+			return err
+		}
+	}
+	return transportErr
 }
 
-func commandInfo(c *CLI, command string) (string, string, bool) {
-	switch command {
-	case "app create":
-		return "app.create", c.App.Create.Name, false
-	case "app inspect":
-		return "app.inspect", c.App.Inspect.Name, c.App.Inspect.JSON
-	case "version create":
-		return "version.create", "version-create", false
-	case "deploy":
-		return "deploy", "deploy", false
-	case "operation inspect":
-		return "operation.inspect", c.Operation.Inspect.Operation, c.Operation.Inspect.JSON
+func commandInfo(c *CLI, command string) (string, string, any, bool) {
+	switch {
+	case strings.HasPrefix(command, "app create"):
+		return "app.create", c.App.Create.Name, protocol.AppCreateArgs{Name: c.App.Create.Name}, c.App.Create.JSON
+	case strings.HasPrefix(command, "app inspect"):
+		return "app.inspect", c.App.Inspect.Name, protocol.AppInspectArgs{Name: c.App.Inspect.Name}, c.App.Inspect.JSON
+	case strings.HasPrefix(command, "version create"):
+		return "version.create", "", protocol.VersionCreateArgs{}, c.Version.Create.JSON
+	case strings.HasPrefix(command, "deploy"):
+		return "deploy", "", protocol.DeployArgs{Version: c.Deploy.Version}, c.Deploy.JSON
+	case strings.HasPrefix(command, "operation inspect"):
+		return "operation.inspect", "", protocol.OperationInspectArgs{Operation: c.Operation.Inspect.Operation}, c.Operation.Inspect.JSON
 	default:
-		return "", "request", false
+		return "", "", struct{}{}, false
 	}
 }
 
-func render(w io.Writer, response protocol.Response, jsonOutput bool) error {
+func render(w io.Writer, result client.Result, jsonOutput bool) error {
 	if jsonOutput {
-		return protocol.EncodeResponse(w, response)
+		_, err := fmt.Fprintf(w, "%s\n", result.Raw)
+		return err
 	}
+	response := result.Response
 	if response.Error != nil {
 		_, err := fmt.Fprintf(w, "%s: %s\n", response.Error.Code, response.Error.Message)
 		return err
@@ -113,10 +136,25 @@ func gateway(in io.Reader, out io.Writer) error {
 }
 
 func Main() int { return run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr) }
+
 func run(args []string, in io.Reader, out, errOut io.Writer) int {
 	if err := Execute(args, in, out, errOut); err != nil {
+		var envelope *client.EnvelopeError
+		if errors.As(err, &envelope) {
+			return 1
+		}
 		fmt.Fprintln(errOut, err)
-		return 2
+		var usage *client.UsageError
+		if errors.As(err, &usage) || isParseError(err) {
+			return 2
+		}
+		return 1
 	}
 	return 0
+}
+
+func isParseError(err error) bool {
+	var connection *client.ConnectionError
+	var envelope *client.EnvelopeError
+	return err != nil && !errors.As(err, &connection) && !errors.As(err, &envelope)
 }
