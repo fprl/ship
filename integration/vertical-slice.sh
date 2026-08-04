@@ -14,6 +14,8 @@ readonly REPO_ROOT="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
 readonly KNOWN_HOSTS_FILE="${SCRIPT_DIR}/ship-proof.known_hosts"
 readonly SHIP_TARGET="${PROOF_SSH_USER}@${PROOF_SERVER_IPV4}"
 readonly SSHD_SHIP_FRAGMENT="/etc/ssh/sshd_config.d/40-ship.conf"
+readonly CADDY_SHIP_CONFIG="/etc/caddy/ship.json"
+readonly CADDY_SHIP_DROPIN="/etc/systemd/system/caddy.service.d/99-ship-proof.conf"
 
 CURRENT_PHASE="refusal-gate"
 DIAGNOSTICS_CAPTURED=0
@@ -21,6 +23,9 @@ RUN_DIR=""
 PRODUCT_IDENTITY=""
 FIXTURE_DIR=""
 VERSION_OPERATION=""
+DEPLOYMENT_ID=""
+VERSION_ID=""
+DEPLOYMENT_RECORD=""
 
 failure() {
   printf 'FAIL %s\n' "$1" >&2
@@ -106,6 +111,8 @@ capture_diagnostics() {
 
   ssh_proof journalctl --no-pager -n 200 -u ship.service -u caddy.service \
     >"${artifact_dir}/journals.txt" 2>&1 || true
+  ssh_proof journalctl --no-pager -n 200 -u caddy.service \
+    >"${artifact_dir}/caddy-journal-tail.txt" 2>&1 || true
   ssh_proof 'journal="$(journalctl --no-pager -n 300 -u '\''ship-op-*'\'' 2>/dev/null || true)"; if [[ -n "${journal}" ]]; then printf "%s\n" "${journal}"; else operation_id="$(find /var/lib/ship/operations -mindepth 1 -maxdepth 1 -type d -printf "%T@ %f\n" 2>/dev/null | sort -nr | grep -o '\''op_[^ ]*'\'' | head -n 1)"; if [[ -n "${operation_id}" ]]; then journalctl --no-pager -n 300 -u "ship-op-${operation_id}.service"; else echo "no ship-op operation found"; fi; fi' \
     >"${artifact_dir}/latest-ship-op-journal.txt" 2>&1 || true
   ssh_proof podman ps --all --no-trunc \
@@ -205,8 +212,12 @@ build_phase() {
 }
 
 pre_clean() {
-  if ! ssh_proof rm -f -- /usr/local/bin/ship /etc/ship/authorized_keys /etc/ship/box.toml "${SSHD_SHIP_FRAGMENT}"; then
+  if ! ssh_proof rm -f -- /usr/local/bin/ship /etc/ship/authorized_keys /etc/ship/box.toml "${SSHD_SHIP_FRAGMENT}" "${CADDY_SHIP_CONFIG}" "${CADDY_SHIP_DROPIN}"; then
     failure "PRE_CLEAN_FAILED: unable to remove Ship-owned proof state"
+    return 1
+  fi
+  if ! ssh_proof 'systemctl daemon-reload && systemctl restart caddy.service'; then
+    failure "PRE_CLEAN_CADDY_RESTORE_FAILED: unable to restore and restart stock Caddy configuration"
     return 1
   fi
   local sshd_status
@@ -260,6 +271,37 @@ install_box_artifacts() {
   fi
   if ! ssh_proof 'umask 077; printf "%s\n" "storage_root = \"/var/lib/ship\"" "domain = \"push.romanolosada.com\"" "" "[edge]" "admin_socket = \"/run/caddy/admin.sock\"" > /etc/ship/box.toml && chown root:root /etc/ship/box.toml && chmod 0600 /etc/ship/box.toml'; then
     failure "INSTALL_BOX_CONFIG_FAILED: unable to install /etc/ship/box.toml"
+    return 1
+  fi
+
+  if ! ssh_proof 'set -euo pipefail
+    install -d -m 0755 /etc/systemd/system/caddy.service.d
+    install -d -m 0700 /run/caddy
+    umask 077
+    cat > /etc/caddy/ship.json <<"EOF"
+{"admin":{"listen":"unix//run/caddy/admin.sock"},"apps":{"http":{"servers":{"ship":{"listen":[":443"],"routes":[]}}}}}
+EOF
+    cat > /etc/systemd/system/caddy.service.d/99-ship-proof.conf <<"EOF"
+[Service]
+ExecStart=
+ExecStart=/usr/bin/caddy run --environ --config /etc/caddy/ship.json
+RuntimeDirectory=caddy
+RuntimeDirectoryMode=0700
+ExecStartPost=/bin/sh -c "chmod 0600 /run/caddy/admin.sock"
+EOF
+    chown root:root /etc/caddy/ship.json /etc/systemd/system/caddy.service.d/99-ship-proof.conf
+    chmod 0600 /etc/caddy/ship.json
+    chmod 0644 /etc/systemd/system/caddy.service.d/99-ship-proof.conf
+    caddy validate --config /etc/caddy/ship.json
+    systemctl daemon-reload
+    systemctl restart caddy.service
+    for attempt in $(seq 1 30); do
+      [[ -S /run/caddy/admin.sock ]] && curl --fail --silent --show-error --unix-socket /run/caddy/admin.sock http://localhost/config/ >/dev/null && break
+      sleep 1
+    done
+    [[ -S /run/caddy/admin.sock ]]
+    [[ "$(stat -c %a /run/caddy/admin.sock)" == 0600 ]]'; then
+    failure "INSTALL_CADDY_FAILED: unable to validate, restart, or verify Ship Caddy admin socket"
     return 1
   fi
 
@@ -473,7 +515,130 @@ run_slice_version() {
 }
 
 run_slice_deploy() {
-  not_implemented "run-slice-deploy"
+  local deploy_json active_http route_count route_id route_identity route_host route_dial
+  local container_ids container_id container_json version_record spec_digest inspect_json
+  export SHIP_TARGET SHIP_KNOWN_HOSTS="${KNOWN_HOSTS_FILE}" SHIP_IDENTITY="${PRODUCT_IDENTITY}"
+
+  if ! run_product_probe_with_timeout "RUN_SLICE_DEPLOY" "${RUN_DIR}/deploy-1-output" 600 \
+    bash -c 'cd -- "$1" && "$2" deploy --json' _ "${FIXTURE_DIR}" "${REPO_ROOT}/dist/ship"; then return 1; fi
+  deploy_json="$(tail -n 1 "${RUN_DIR}/deploy-1-output")"
+  if ! jq -e '.ok == true and .result.success == true and (.result.version_id | test("^v_[1-9][0-9]*$")) and (.result.deployment_id | test("^d_[1-9][0-9]*$"))' <<<"${deploy_json}" >/dev/null; then
+    failure "RUN_SLICE_DEPLOY_INVALID: deploy did not return a successful Version and Deployment"; return 1
+  fi
+  VERSION_ID="$(jq -er '.result.version_id' <<<"${deploy_json}")"
+  DEPLOYMENT_ID="$(jq -er '.result.deployment_id' <<<"${deploy_json}")"
+  VERSION_OPERATION="$(jq -er '.result.operation // .result.operation_id' <<<"${deploy_json}")"
+  [[ "${VERSION_ID}" == v_3 ]] || { failure "RUN_SLICE_DEPLOY_VERSION_INVALID: expected v_3, got ${VERSION_ID}"; return 1; }
+  [[ "${DEPLOYMENT_ID}" == d_1 ]] || { failure "RUN_SLICE_DEPLOYMENT_ID_INVALID: expected d_1, got ${DEPLOYMENT_ID}"; return 1; }
+
+  if ! ssh_proof cat /var/lib/ship/apps/a_slice/current >"${RUN_DIR}/current-1" || ! printf '%s\n' "${DEPLOYMENT_ID}" | cmp -s - "${RUN_DIR}/current-1"; then
+    failure "RUN_SLICE_CURRENT_REF_INVALID: current does not contain exactly d_1 and a newline"; return 1
+  fi
+  if ! ssh_proof cat "/var/lib/ship/apps/a_slice/deployments/${DEPLOYMENT_ID}.json" >"${RUN_DIR}/deployment-1.json"; then
+    failure "RUN_SLICE_DEPLOYMENT_RECORD_FETCH_FAILED: unable to fetch d_1 record"; return 1
+  fi
+  if ! jq -e --arg v "${VERSION_ID}" --arg op "${VERSION_OPERATION}" '.version == $v and .operation_id == $op' "${RUN_DIR}/deployment-1.json" >/dev/null; then
+    failure "RUN_SLICE_DEPLOYMENT_RECORD_INVALID: d_1 does not name v_3 and its trigger operation"; return 1
+  fi
+  DEPLOYMENT_RECORD="${RUN_DIR}/deployment-1.json"
+
+  container_ids="$(ssh_proof podman ps --filter label=ship.managed=true --filter label=ship.app=a_slice --format '{{.ID}}')"
+  mapfile -t _containers < <(printf '%s\n' "${container_ids}" | sed '/^$/d')
+  if (( ${#_containers[@]} != 1 )); then
+    failure "RUN_SLICE_CONTAINER_COUNT_INVALID: expected exactly one running managed a_slice container"; return 1
+  fi
+  container_id="${_containers[0]}"
+  if ! container_json="$(ssh_proof podman inspect "${container_id}")"; then
+    failure "RUN_SLICE_CONTAINER_INSPECT_FAILED: unable to inspect the managed container"; return 1
+  fi
+  version_record="$(ssh_proof cat "/var/lib/ship/apps/a_slice/versions/${VERSION_ID}/version.json")"
+  spec_digest="$(jq -er '.spec_digest' <<<"${version_record}")"
+  if ! jq -e --arg v "${VERSION_ID}" --arg s "${spec_digest}" '.[0].State.Status == "running" and .[0].Config.Labels["ship.version"] == $v and .[0].Config.Labels["ship.spec"] == $s' <<<"${container_json}" >/dev/null; then
+    failure "RUN_SLICE_CONTAINER_IDENTITY_INVALID: running container labels disagree with the Version"; return 1
+  fi
+
+  if ! active_http="$(ssh_proof curl --fail --silent --show-error --unix-socket /run/caddy/admin.sock http://localhost/config/apps/http)"; then
+    failure "RUN_SLICE_CADDY_CONFIG_FETCH_FAILED: unable to read active Ship Caddy projection"; return 1
+  fi
+  route_count="$(jq '[.servers[]?.routes[]? | select((."@id" // "") | startswith("ship/"))] | length' <<<"${active_http}")"
+  if [[ "${route_count}" != 1 ]]; then
+    failure "RUN_SLICE_CADDY_ROUTE_COUNT_INVALID: expected exactly one Ship route for a_slice"; return 1
+  fi
+  route_id="$(jq -er '[.servers[]?.routes[]? | select((."@id" // "") | startswith("ship/"))][0]."@id"' <<<"${active_http}")"
+  route_identity="${route_id#ship/}"
+  route_identity="${route_identity//\//|}"
+  route_host="$(jq -er '[.servers[]?.routes[]? | select((."@id" // "") | startswith("ship/"))][0].match[0].host[0]' <<<"${active_http}")"
+  route_dial="$(jq -er '[.servers[]?.routes[]? | select((."@id" // "") | startswith("ship/"))][0].handle[] | select(.handler == "reverse_proxy") | .upstreams[0].dial' <<<"${active_http}")"
+  if [[ "${route_identity}" != "a_slice|${DEPLOYMENT_ID}|${VERSION_ID}|web" || "${route_host}" != "${PROOF_SERVER_HOST}" || ! "${route_dial}" =~ ^127\.0\.0\.1:[0-9]+$ ]]; then
+    failure "RUN_SLICE_CADDY_ROUTE_INVALID: active route identity, host, or loopback upstream is wrong"; return 1
+  fi
+  printf '%s\n' "${route_dial##*:}" >"${RUN_DIR}/route-port"
+
+  if ! production_curl "RUN_SLICE_PRODUCTION"; then return 1; fi
+  if ! curl --fail --silent --show-error --max-time 10 "https://${PROOF_SERVER_HOST}/up" >/dev/null; then
+    failure "RUN_SLICE_PRODUCTION_HEALTH_INVALID: production /up did not return HTTP 200"; return 1
+  fi
+
+  if ! inspect_json="$("${REPO_ROOT}/dist/ship" app inspect slice --json)"; then
+    failure "RUN_SLICE_INSPECT_DEPLOYED_FAILED: app inspect after deploy failed"; return 1
+  fi
+  if ! jq -e --arg d "${DEPLOYMENT_ID}" --arg v "${VERSION_ID}" --arg h "${PROOF_SERVER_HOST}" --arg p "$(<"${RUN_DIR}/route-port")" '.result.current.deployment == $d and .result.current.version == $v and .result.runtime.running == true and .result.runtime.port == ($p | tonumber) and .result.route.host == $h' <<<"${inspect_json}" >/dev/null; then
+    failure "RUN_SLICE_INSPECT_DEPLOYED_INVALID: inspect disagrees with current, runtime, or Caddy route"; return 1
+  fi
+}
+
+verify_invariants() {
+  local deploy_json active_http route_id route_identity inspect_json
+  local version_id_2 deployment_id_2 operation_2
+  export SHIP_TARGET SHIP_KNOWN_HOSTS="${KNOWN_HOSTS_FILE}" SHIP_IDENTITY="${PRODUCT_IDENTITY}"
+
+  if ! run_product_probe_with_timeout "VERIFY_INVARIANTS_DEPLOY_2" "${RUN_DIR}/deploy-2-output" 600 \
+    bash -c 'cd -- "$1" && "$2" deploy --json' _ "${FIXTURE_DIR}" "${REPO_ROOT}/dist/ship"; then return 1; fi
+  deploy_json="$(tail -n 1 "${RUN_DIR}/deploy-2-output")"
+  if ! jq -e '.ok == true and .result.success == true and .result.version_id == "v_4" and .result.deployment_id == "d_2"' <<<"${deploy_json}" >/dev/null; then
+    failure "VERIFY_INVARIANTS_SECOND_DEPLOY_INVALID: second deploy did not produce v_4 and d_2"; return 1
+  fi
+  version_id_2="$(jq -er '.result.version_id' <<<"${deploy_json}")"
+  deployment_id_2="$(jq -er '.result.deployment_id' <<<"${deploy_json}")"
+  operation_2="$(jq -er '.result.operation // .result.operation_id' <<<"${deploy_json}")"
+  if ! ssh_proof cat /var/lib/ship/apps/a_slice/current >"${RUN_DIR}/current-2" || ! printf '%s\n' "${deployment_id_2}" | cmp -s - "${RUN_DIR}/current-2"; then
+    failure "VERIFY_INVARIANTS_CURRENT_INVALID: current did not advance atomically to d_2"; return 1
+  fi
+  if ! ssh_proof cat "/var/lib/ship/apps/a_slice/deployments/${deployment_id_2}.json" >"${RUN_DIR}/deployment-2.json"; then
+    failure "VERIFY_INVARIANTS_DEPLOYMENT_2_FETCH_FAILED: unable to fetch d_2 record"; return 1
+  fi
+  if ! jq -e --arg v "${version_id_2}" --arg p "${DEPLOYMENT_ID}" --arg op "${operation_2}" '.version == $v and .parent == $p and .operation_id == $op' "${RUN_DIR}/deployment-2.json" >/dev/null; then
+    failure "VERIFY_INVARIANTS_DEPLOYMENT_2_INVALID: d_2 does not name v_4, parent d_1, and its trigger operation"; return 1
+  fi
+  if ! cmp -s "${DEPLOYMENT_RECORD}" <(ssh_proof cat /var/lib/ship/apps/a_slice/deployments/d_1.json); then
+    failure "VERIFY_INVARIANTS_HISTORY_MUTATED: d_1 changed after d_2 deployment"; return 1
+  fi
+  if ! production_curl "VERIFY_INVARIANTS_PRODUCTION"; then return 1; fi
+  if ! active_http="$(ssh_proof curl --fail --silent --show-error --unix-socket /run/caddy/admin.sock http://localhost/config/apps/http)"; then
+    failure "VERIFY_INVARIANTS_CADDY_FETCH_FAILED: unable to read active Caddy projection"; return 1
+  fi
+  route_id="$(jq -er '[.servers[]?.routes[]? | select((."@id" // "") | startswith("ship/"))][0]."@id"' <<<"${active_http}")"
+  route_identity="${route_id#ship/}"
+  route_identity="${route_identity//\//|}"
+  if [[ "${route_identity}" != "a_slice|d_2|v_4|web" ]]; then
+    failure "VERIFY_INVARIANTS_CADDY_ROUTE_STALE: active route does not name d_2 and v_4"; return 1
+  fi
+  if ! inspect_json="$("${REPO_ROOT}/dist/ship" app inspect slice --json)" || ! jq -e '.result.current.deployment == "d_2" and .result.current.version == "v_4"' <<<"${inspect_json}" >/dev/null; then
+    failure "VERIFY_INVARIANTS_INSPECT_STALE: app inspect does not name d_2 and v_4"; return 1
+  fi
+}
+
+production_curl() {
+  local probe_name="$1" deadline body status
+  body="${RUN_DIR}/${probe_name}-body"
+  deadline=$(( $(date +%s) + 120 ))
+  while (( $(date +%s) < deadline )); do
+    status="$(curl --silent --show-error --max-time 10 -o "${body}" -w '%{http_code}' "https://${PROOF_SERVER_HOST}/" 2>"${body}.stderr" || true)"
+    if [[ "${status}" == 200 ]] && grep -Fq 'ship-slice-ok' "${body}"; then return 0; fi
+    sleep 5
+  done
+  failure "${probe_name}_SERVING_FAILED: HTTPS did not return marker with HTTP 200 within 120 seconds"
+  return 1
 }
 
 not_implemented() {
@@ -502,9 +667,9 @@ main() {
   CURRENT_PHASE="run-slice"
   run_real_phase "run-slice" run_slice
   CURRENT_PHASE="run-slice-deploy"
-  run_slice_deploy
+  run_real_phase "run-slice-deploy" run_slice_deploy
   CURRENT_PHASE="verify-invariants"
-  not_implemented "verify-invariants"
+  run_real_phase "verify-invariants" verify_invariants
   CURRENT_PHASE="verify-unhealthy-candidate"
   not_implemented "verify-unhealthy-candidate"
 }

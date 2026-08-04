@@ -233,6 +233,33 @@ func LoadApp(root, name string) (App, error) {
 	return a, err
 }
 
+// ListApps returns every strictly readable App record, in ID order.
+func ListApps(root string) ([]App, error) {
+	entries, err := os.ReadDir(filepath.Join(root, "apps"))
+	if os.IsNotExist(err) {
+		return []App{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	apps := make([]App, 0, len(entries))
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		name, err := validateID(entry.Name(), "a_")
+		if err != nil {
+			return nil, fmt.Errorf("invalid App directory %q: %w", entry.Name(), err)
+		}
+		a, err := LoadApp(root, name)
+		if err != nil {
+			return nil, err
+		}
+		apps = append(apps, a)
+	}
+	return apps, nil
+}
+
 func LoadMember(root, id string) (Member, error) {
 	var m Member
 	name, err := validateID(id, "m_")

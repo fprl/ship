@@ -1,0 +1,252 @@
+// Package runtime projects immutable Versions into short-lived Podman
+// executions and observes the facts needed by readiness and routing.
+package runtime
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os/exec"
+	"strconv"
+	"strings"
+	"time"
+
+	"ship/internal/records"
+)
+
+const (
+	defaultReadinessTimeout = 60 * time.Second
+	defaultReadinessEvery   = time.Second
+	defaultStabilityWindow  = 10 * time.Second
+)
+
+var (
+	readinessTimeout = defaultReadinessTimeout
+	readinessEvery   = defaultReadinessEvery
+	stabilityWindow  = defaultStabilityWindow
+)
+
+// PodmanRun is the single injectable boundary for Podman. The arguments are
+// the arguments after the podman executable.
+var PodmanRun = defaultPodmanRun
+
+var errNotRunning = errors.New("container is not running")
+
+// UnhealthyError is returned when a candidate cannot pass its readiness gate.
+type UnhealthyError struct {
+	Container string
+	Reason    string
+}
+
+func (e *UnhealthyError) Error() string {
+	if e.Reason == "" {
+		return fmt.Sprintf("container %s is unhealthy", e.Container)
+	}
+	return fmt.Sprintf("container %s is unhealthy: %s", e.Container, e.Reason)
+}
+
+// ManagedContainer is an observation from Podman's label-filtered listing.
+type ManagedContainer struct {
+	ID      string            `json:"id"`
+	Name    string            `json:"name"`
+	Labels  map[string]string `json:"labels"`
+	Running bool              `json:"running"`
+}
+
+// ContainerName deterministically identifies an execution. It is an opaque
+// convenience identity, not an authority that callers need to parse.
+func ContainerName(v records.Version, processName string) string {
+	return "ship-" + v.App + "-" + v.ID + "-" + processName
+}
+
+// CreateProcessContainer creates and starts a fresh managed execution.
+func CreateProcessContainer(v records.Version, processName string) (string, error) {
+	if processName == "" || processName != v.Process.Name {
+		return "", errors.New("process name does not match Version")
+	}
+	name := ContainerName(v, processName)
+	args := []string{"create", "--name", name,
+		"--label", "ship.managed=true",
+		"--label", "ship.app=" + v.App,
+		"--label", "ship.version=" + v.ID,
+		"--label", "ship.process=" + processName,
+		"--label", "ship.spec=" + v.SpecDigest,
+		"--userns=auto",
+	}
+	if v.Process.Limits != nil {
+		if v.Process.Limits.Memory != "" {
+			args = append(args, "--memory", v.Process.Limits.Memory)
+		}
+		if v.Process.Limits.CPU > 0 {
+			args = append(args, "--cpus", strconv.FormatFloat(v.Process.Limits.CPU, 'f', -1, 64))
+		}
+	}
+	args = append(args, "-p", fmt.Sprintf("127.0.0.1::%d", v.Process.Port),
+		"--restart", "always", "--detach", v.ImageDigest)
+	switch v.Process.CommandForm {
+	case "none":
+	case "shell":
+		args = append(args, "--", "/bin/sh", "-c", v.Process.Shell)
+	case "exec":
+		if len(v.Process.Exec) == 0 {
+			return "", errors.New("exec command is empty")
+		}
+		args = append(args, "--")
+		args = append(args, v.Process.Exec...)
+	default:
+		return "", fmt.Errorf("unsupported command form %q", v.Process.CommandForm)
+	}
+	out, err := PodmanRun(context.Background(), args...)
+	if err != nil {
+		return "", fmt.Errorf("podman create: %w", err)
+	}
+	id := strings.TrimSpace(string(out))
+	if id == "" {
+		return "", errors.New("podman create returned no container ID")
+	}
+	if _, err := PodmanRun(context.Background(), "start", id); err != nil {
+		return "", fmt.Errorf("podman start: %w", err)
+	}
+	return id, nil
+}
+
+// ObservedPort reads the ephemeral loopback host port immediately from Podman.
+func ObservedPort(containerNameOrID string, guestPort int) (int, error) {
+	out, err := PodmanRun(context.Background(), "port", containerNameOrID, fmt.Sprintf("%d/tcp", guestPort))
+	if err != nil {
+		return 0, fmt.Errorf("podman port: %w", err)
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if i := strings.LastIndex(line, ":"); i >= 0 {
+			if !strings.Contains(line[:i], "127.0.0.1") {
+				continue
+			}
+			port, parseErr := strconv.Atoi(strings.TrimSpace(strings.Split(strings.TrimSpace(line[i+1:]), "/")[0]))
+			if parseErr == nil && port > 0 && port <= 65535 {
+				return port, nil
+			}
+		}
+	}
+	return 0, errors.New("podman port returned no loopback host port")
+}
+
+// ReadinessGate waits for HTTP success or for a no-healthcheck container to
+// remain running through the bounded stability window.
+func ReadinessGate(v records.Version, containerID string, observedPort int) error {
+	if v.Process.HealthcheckHTTP == "" {
+		return stableRunning(containerID)
+	}
+	path := v.Process.HealthcheckHTTP
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	deadline := time.Now().Add(readinessTimeout)
+	client := &http.Client{Timeout: readinessEvery}
+	for {
+		resp, err := client.Get("http://127.0.0.1:" + strconv.Itoa(observedPort) + path)
+		if err == nil {
+			_, _ = resp.Body.Read(make([]byte, 1))
+			_ = resp.Body.Close()
+			if resp.StatusCode >= 200 && resp.StatusCode <= 399 {
+				return nil
+			}
+		}
+		if time.Now().After(deadline) {
+			return &UnhealthyError{Container: containerID, Reason: "readiness deadline exceeded"}
+		}
+		time.Sleep(readinessEvery)
+	}
+}
+
+func stableRunning(container string) error {
+	start := time.Now()
+	for time.Since(start) < stabilityWindow {
+		if !running(container) {
+			return &UnhealthyError{Container: container, Reason: errNotRunning.Error()}
+		}
+		time.Sleep(readinessEvery)
+	}
+	if !running(container) {
+		return &UnhealthyError{Container: container, Reason: errNotRunning.Error()}
+	}
+	return nil
+}
+
+// RemoveExecution stops (with Podman's bounded stop timeout) and removes one execution.
+func RemoveExecution(containerNameOrID string) error {
+	if _, err := PodmanRun(context.Background(), "stop", "--time", "10", containerNameOrID); err != nil {
+		return fmt.Errorf("podman stop: %w", err)
+	}
+	if _, err := PodmanRun(context.Background(), "rm", containerNameOrID); err != nil {
+		return fmt.Errorf("podman rm: %w", err)
+	}
+	return nil
+}
+
+// FindManaged discovers containers by exact management and App labels.
+func FindManaged(appID string) ([]ManagedContainer, error) {
+	out, err := PodmanRun(context.Background(), "ps", "--all", "--filter", "label=ship.managed=true", "--filter", "label=ship.app="+appID, "--format", "json")
+	if err != nil {
+		return nil, fmt.Errorf("podman ps: %w", err)
+	}
+	return parseContainers(out)
+}
+
+func running(container string) bool {
+	out, err := PodmanRun(context.Background(), "inspect", "--format={{.State.Running}}", container)
+	return err == nil && strings.EqualFold(strings.TrimSpace(string(out)), "true")
+}
+
+func parseContainers(data []byte) ([]ManagedContainer, error) {
+	var raw []struct {
+		ID     string            `json:"Id"`
+		ID2    string            `json:"ID"`
+		Names  json.RawMessage   `json:"Names"`
+		Name   string            `json:"Name"`
+		Labels map[string]string `json:"Labels"`
+		State  string            `json:"State"`
+		Status string            `json:"Status"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return nil, fmt.Errorf("parse podman containers: %w", err)
+	}
+	result := make([]ManagedContainer, 0, len(raw))
+	for _, item := range raw {
+		id := item.ID
+		if id == "" {
+			id = item.ID2
+		}
+		name := item.Name
+		if name == "" && len(item.Names) > 0 {
+			var names []string
+			if json.Unmarshal(item.Names, &names) == nil && len(names) > 0 {
+				name = names[0]
+			} else {
+				_ = json.Unmarshal(item.Names, &name)
+			}
+		}
+		state := strings.ToLower(item.State + " " + item.Status)
+		result = append(result, ManagedContainer{ID: id, Name: name, Labels: item.Labels, Running: strings.Contains(state, "running")})
+	}
+	return result, nil
+}
+
+func defaultPodmanRun(ctx context.Context, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, "podman", args...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		if message := strings.TrimSpace(stderr.String()); message != "" {
+			return nil, fmt.Errorf("%w: %s", err, message)
+		}
+		return nil, err
+	}
+	return stdout.Bytes(), nil
+}

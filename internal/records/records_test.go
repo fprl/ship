@@ -214,6 +214,55 @@ func TestNextVersionIDUsesHighestPresentID(t *testing.T) {
 	}
 }
 
+func TestDeploymentRoundTripImmutableAndMonotonic(t *testing.T) {
+	root := t.TempDir()
+	d := Deployment{Schema: 1, ID: "d_1", App: "a_shop", Version: "v_1", Actor: "m_alice", Sponsor: "m_alice", CreatedAt: protocol.NewTimestamp(testTime()), TriggerOperationID: "op_aaaaaaaa"}
+	if err := CreateDeployment(root, d); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "apps", "a_shop", "deployments", "d_1.json")); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadDeployment(root, d.App, d.ID)
+	if err != nil || got != d {
+		t.Fatalf("deployment = %#v, %v", got, err)
+	}
+	if err := CreateDeployment(root, d); !errors.Is(err, ErrAlreadyExists) {
+		t.Fatalf("replacement error = %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "apps", "a_shop", "deployments", "d_3.json"), []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	next, err := NextDeploymentID(root, d.App)
+	if err != nil || next != "d_4" {
+		t.Fatalf("next deployment = %q, %v", next, err)
+	}
+}
+
+func TestCurrentRefAndListApps(t *testing.T) {
+	root := t.TempDir()
+	if _, err := ReadCurrent(root, "a_shop"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing current = %v", err)
+	}
+	if err := CreateApp(root, testApp()); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteCurrent(root, "a_shop", "d_7"); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(root, "apps", "a_shop", "current"))
+	if err != nil || string(b) != "d_7\n" {
+		t.Fatalf("current bytes = %q, %v", b, err)
+	}
+	if got, err := ReadCurrent(root, "a_shop"); err != nil || got != "d_7" {
+		t.Fatalf("current = %q, %v", got, err)
+	}
+	apps, err := ListApps(root)
+	if err != nil || len(apps) != 1 || apps[0] != testApp() {
+		t.Fatalf("apps = %#v, %v", apps, err)
+	}
+}
+
 func TestOperationRoundTripIDAndImmutability(t *testing.T) {
 	root := t.TempDir()
 	id, err := NewOperationID()

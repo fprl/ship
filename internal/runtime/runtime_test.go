@@ -1,0 +1,145 @@
+package runtime
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"ship/internal/records"
+)
+
+func TestCreateProcessContainerAssemblesPodmanArgv(t *testing.T) {
+	var calls [][]string
+	old := PodmanRun
+	t.Cleanup(func() { PodmanRun = old })
+	PodmanRun = func(_ context.Context, args ...string) ([]byte, error) {
+		calls = append(calls, append([]string(nil), args...))
+		if args[0] == "create" {
+			return []byte("cid\n"), nil
+		}
+		return nil, nil
+	}
+	v := testVersion("shell")
+	v.Process.Limits = &records.ProcessLimits{Memory: "256m", CPU: 1.5}
+	got, err := CreateProcessContainer(v, "web")
+	if err != nil || got != "cid" {
+		t.Fatalf("create = %q, %v", got, err)
+	}
+	want := []string{"create", "--name", "ship-a_slice-v_3-web", "--label", "ship.managed=true", "--label", "ship.app=a_slice", "--label", "ship.version=v_3", "--label", "ship.process=web", "--label", "ship.spec=spec", "--userns=auto", "--memory", "256m", "--cpus", "1.5", "-p", "127.0.0.1::8080", "--restart", "always", "--detach", "sha256:" + strings.Repeat("a", 64), "--", "/bin/sh", "-c", "exec app"}
+	if !reflect.DeepEqual(calls[0], want) {
+		t.Fatalf("argv = %#v\nwant %#v", calls[0], want)
+	}
+	if !reflect.DeepEqual(calls[1], []string{"start", "cid"}) {
+		t.Fatalf("start argv = %#v", calls[1])
+	}
+}
+
+func TestCreateCommandForms(t *testing.T) {
+	for _, form := range []string{"none", "exec"} {
+		t.Run(form, func(t *testing.T) {
+			var got []string
+			old := PodmanRun
+			t.Cleanup(func() { PodmanRun = old })
+			PodmanRun = func(_ context.Context, args ...string) ([]byte, error) {
+				if args[0] == "create" {
+					got = args
+					return []byte("id"), nil
+				}
+				return nil, nil
+			}
+			v := testVersion(form)
+			if _, err := CreateProcessContainer(v, "web"); err != nil {
+				t.Fatal(err)
+			}
+			if form == "none" && contains(got, "--") {
+				t.Fatalf("none command had override: %#v", got)
+			}
+			if form == "exec" && !reflect.DeepEqual(got[len(got)-3:], []string{"/usr/bin/app", "--serve", "web"}) {
+				t.Fatalf("exec command = %#v", got)
+			}
+		})
+	}
+}
+
+func TestObservedPortAndFindManaged(t *testing.T) {
+	old := PodmanRun
+	t.Cleanup(func() { PodmanRun = old })
+	PodmanRun = func(_ context.Context, args ...string) ([]byte, error) {
+		if args[0] == "port" {
+			return []byte("8080/tcp -> 127.0.0.1:49152\n"), nil
+		}
+		return []byte(`[{"Id":"abc","Names":["ship-a"],"Labels":{"ship.managed":"true","ship.app":"a_slice"},"State":"running"}]`), nil
+	}
+	port, err := ObservedPort("abc", 8080)
+	if err != nil || port != 49152 {
+		t.Fatalf("port = %d, %v", port, err)
+	}
+	containers, err := FindManaged("a_slice")
+	if err != nil || len(containers) != 1 || !containers[0].Running || containers[0].Name != "ship-a" {
+		t.Fatalf("containers = %#v, %v", containers, err)
+	}
+}
+
+func TestReadinessGateHTTPAndTimeout(t *testing.T) {
+	oldTimeout, oldEvery := readinessTimeout, readinessEvery
+	t.Cleanup(func() { readinessTimeout, readinessEvery = oldTimeout, oldEvery })
+	readinessTimeout, readinessEvery = 40*time.Millisecond, 5*time.Millisecond
+	for _, status := range []int{204, 500} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) }))
+			defer s.Close()
+			port := strings.Split(s.URL, ":")
+			var p int
+			_, _ = fmt.Sscanf(port[len(port)-1], "%d", &p)
+			v := testVersion("none")
+			v.Process.HealthcheckHTTP = "/"
+			err := ReadinessGate(v, "cid", p)
+			if status == 204 && err != nil {
+				t.Fatal(err)
+			}
+			if status == 500 {
+				var unhealthy *UnhealthyError
+				if !errors.As(err, &unhealthy) {
+					t.Fatalf("error = %v", err)
+				}
+			}
+		})
+	}
+}
+
+func TestRemoveExecution(t *testing.T) {
+	var calls [][]string
+	old := PodmanRun
+	t.Cleanup(func() { PodmanRun = old })
+	PodmanRun = func(_ context.Context, args ...string) ([]byte, error) { calls = append(calls, args); return nil, nil }
+	if err := RemoveExecution("candidate"); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(calls, [][]string{{"stop", "--time", "10", "candidate"}, {"rm", "candidate"}}) {
+		t.Fatalf("calls = %#v", calls)
+	}
+}
+
+func testVersion(form string) records.Version {
+	v := records.Version{ID: "v_3", App: "a_slice", ImageDigest: "sha256:" + strings.Repeat("a", 64), SpecDigest: "spec", Process: records.Process{Name: "web", Port: 8080, CommandForm: form, Shell: "exec app"}}
+	if form == "exec" {
+		v.Process.Shell = ""
+		v.Process.Exec = []string{"/usr/bin/app", "--serve", "web"}
+	}
+	return v
+}
+
+func contains(values []string, value string) bool {
+	for _, v := range values {
+		if v == value {
+			return true
+		}
+	}
+	return false
+}
