@@ -1,0 +1,12 @@
+PASS
+Forced-command receive-pack held every P9 scenario: verb allowlist (upload-pack denied), inert-ref handoff, idempotent accept, detached terminal result, measured incrementality, mid-push kill hygiene, concurrency, maxInputSize, SHA-256/shallow rejection, and both power cuts.
+REQUIRED CONFIG discovered by this proof: per-App bare repos must set core.fsync=objects,derived-metadata,reference (plus core.fsyncMethod=fsync). The first run, with git 2.43 defaults, lost object CONTENT across a power cut after an ACKED push (empty loose object files, unresolvable commit) while the ref survived. Without this config a git ref is not a durable receipt. The two-step handoff contained the damage: accept-build refused the corrupt commit instead of building it.
+
+CAVEAT (S8b, honest): the shallow-clone push was rejected by appb's
+receive.maxInputSize (message: "pack exceeds maximum allowed size"), not by
+any shallowness check. P9 therefore does NOT prove git's shallow-push
+behaviour. The v0 rule stands on its own: the client refuses a shallow
+repository before pushing (git rev-parse --is-shallow-repository). SHA-256
+rejection IS proven ("the receiving end does not support this repository's
+hash algorithm"), server-side, and the client should still pre-check for a
+clear message.

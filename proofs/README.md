@@ -43,7 +43,7 @@ Use exactly one outcome:
 | P6 · gateway | PASS | [evidence/P6](evidence/P6/) | A root-owned `restrict,command=` product key reaches only the gateway: PTY, rc, subsystems and forwarding fail closed; atomic key rotation leaves the human break-glass key untouched. |
 | P7 · transfer | PASS | [evidence/P7](evidence/P7/) | Derive the root `.dockerignore`-filtered list before build, add the mandatory Dockerfile/control files, transfer through a temporary Git index, and reconstruct with `checkout-index`; the remote build equals the local builder oracle and repeat packs are incremental. |
 | P8 · sqlite-idmap | PASS | [evidence/P8](evidence/P8/) | WAL-mode SQLite is safe on receiver-specific idmapped mounts under `--userns=auto`: cross-grantee locking, SIGKILL-recreation recovery, three hard power cuts with acked-commit durability, and consistent `VACUUM INTO` under load all held. Corollary: container stdout is not durable across reboots; commit state must never rely on container logs. Slice 4's SQLite Resource proceeds on this shape. |
-| P9 · receive-pack | OPEN | — | Commit-only source transfer via forced-command `git receive-pack` into per-App bare repos; gates the SPEC §7 transport amendment. See the P9 section below and the current `TASKS.md` packet. |
+| P9 · receive-pack | PASS | [evidence/P9](evidence/P9/) | Commit-only source transfer rides forced-command `git receive-pack` into per-App bare repos: the allowlist denies `git-upload-pack`, shell, foreign Apps and traversal; a landed ref stays inert until an explicit build request, whose retry is idempotent and whose detached unit publishes a terminal result after the client is gone; a 300-commit/45 MB first push cost 11 MB and 6 s, the next 322 KB; mid-push SIGKILL and a mid-push power cut left no ref and no quarantine residue; concurrent pushes and `receive.maxInputSize` behaved. **Required box config:** per-App repos set `core.fsync=objects,derived-metadata,reference` and `core.fsyncMethod=fsync` — with git 2.43 defaults a power cut after an ACKED push left empty loose objects and an unresolvable commit while the ref survived, so a ref alone is not a durable receipt. Shallow-push behaviour remains unproven (see the caveat in `result.txt`): the client refuses shallow repositories itself. |
 
 ## P1 · One image, independent processes
 
@@ -140,6 +140,10 @@ operation-create boundaries.
 
 **Exit:** every scenario above holds on the disposable proof server with
 evidence frozen under `proofs/evidence/P9/`.
+
+**Outcome:** PASS on the second run. The first run failed exactly one
+scenario and produced the proof's most valuable finding: git's default
+object durability. Recorded in the table row above and in §19.
 
 **Fallback:** committed `git archive HEAD` streamed as an envelope body
 through the same gateway — still commit-only, losing only incrementality

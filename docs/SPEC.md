@@ -270,10 +270,15 @@ The default layout is:
     request.json
     result.json
   source/
-    objects/
+    repos/a_shop.git/
     builds/
   locks/
 ```
+
+`source/repos/<app-id>.git` is one bare repository per App, created with
+`core.fsync` per §19's P9 rule. It is transport state: only Ship's forced
+command reaches it, its upload refs belong to retention, and deleting an App
+deletes its repository.
 
 Root-owned state directories are mode `0700`; secret/value files and records are
 mode `0600`. Files that must be traversed by a dedicated system account receive
@@ -411,29 +416,39 @@ silently replaced by a different Version.
 
 ## 7. Source transfer and Version creation
 
-The client snapshots the working tree as the local container builder would see
-it, including dirty and untracked files and excluding ignored files. The
-original checkout and branch are not authority after upload.
+Ship deploys a commit. The client sends the committed source of `HEAD`; a
+dirty working tree is refused with a message naming the offending paths.
+The branch is not authority — it selects the commit and nothing else.
 
-1. Evaluate the root `.dockerignore` using Docker-compatible semantics.
-2. Add mandatory build-control files, including the selected Dockerfile and
-   root `.dockerignore`, even when not copied into the final image.
-3. Populate a temporary Git index with the explicit list using Git plumbing
-   (`git update-index`, never `git add`). Preserve bytes, executable modes and
-   symlink targets.
-4. Write the tree and exchange only missing Git objects over pinned SSH.
-5. Reconstruct through `read-tree` plus `checkout-index` in an isolated box
-   build directory. Do not use `git archive`, which changes checkout modes.
-6. Build rootfully with Podman/Buildah on the target box and resolve the
-   immutable OCI digest.
-7. Resolve manifest defaults, ports, limits, grants, bindings and required
+1. Verify a Git work tree whose `HEAD` is clean, non-shallow and SHA-1. Each
+   refusal names its cause; none is silently degraded (a warning that
+   deploys stale code is forbidden).
+2. Push `HEAD` over pinned SSH to the App's bare repository as one immutable
+   upload ref keyed by the request ID. This is standard `git send-pack` /
+   `git receive-pack`: the pack streams, objects stay quarantined until
+   validation passes, and `receive.maxInputSize` bounds the input.
+3. Request the build with a bodyless `version.create` naming App, commit and
+   request ID. Repeating it is idempotent: one request ID yields one
+   operation.
+4. Check out the commit into an isolated box build directory.
+5. Build rootfully with Podman/Buildah on the target box and resolve the
+   immutable OCI digest. `.dockerignore` applies during that build exactly
+   as it would locally; Ship never re-implements its semantics.
+6. Resolve manifest defaults, ports, limits, grants, bindings and required
    secrets on the box.
-8. Publish the immutable Version directory, then optionally start its preview
-   process set.
+7. Publish the immutable Version directory recording the commit SHA, then
+   optionally start its preview process set.
 
-The first transfer may be large; a repeat transfer sends only newly reachable
-objects. A compressed tar of the exact same filtered context is the named
-fallback if Git-object transport cannot satisfy parity.
+A ref means *source uploaded*. `version.create` means *build requested*.
+Durability begins when `version.create` is accepted and systemd owns the
+unit. An upload ref with no operation is inert and expires under retention.
+
+A first push carries the commit's full reachable history; repeat pushes send
+only what changed (P9 measured 11 MB then 322 KB for a 300-commit tree).
+Ship owns no snapshot, ignore or negotiation engine. Git LFS and implicit
+submodule content are out of v0. The named fallback, if standard push
+proves unworkable, is a `git archive HEAD` tar of the same commit through
+the envelope body — still commit-only.
 
 Version creation holds the App lock for ID allocation and publication, but the
 expensive source upload and image build SHOULD occur outside that lock when the
@@ -450,6 +465,14 @@ Product keys live in `/etc/ship/authorized_keys`. Every line uses:
 ```text
 restrict,command="ship _gateway <identity-id>" <public-key>
 ```
+
+The forced command is the only entry point, and it dispatches on
+`SSH_ORIGINAL_COMMAND` against a closed allowlist: the gateway protocol
+below, or `git-receive-pack '<app>'` for an App the identity is authorized
+for, which execs `git receive-pack` on that App's bare repository path
+chosen by the box. Everything else is denied, `git-upload-pack` included —
+serving it would grant any credential read access to every deployed
+commit. Authorization completes before a single pack byte is read (P6, P9).
 
 sshd reads that file alongside the human's ordinary authorized-keys file and
 permits root login by public key only. Ship atomically rewrites only its own
@@ -473,8 +496,8 @@ is one UTF-8 strict-JSON object on the first line, followed by exactly
   "action": "version.create",
   "app": "shop",
   "args": {},
-  "body_kind": "git-pack",
-  "body_bytes": 1234,
+  "body_kind": "none",
+  "body_bytes": 0,
   "body_sha256": "...",
   "client_version": "..."
 }
@@ -492,13 +515,18 @@ metadata. Human formatting happens in the client. Streaming commands may send
 journal bytes after a successful response header.
 
 Short read operations run synchronously. Long operations first persist their
-request. When a request has a body, the gateway writes it to an operation-owned
-staging file, verifies length and digest, fsyncs it, and only then launches a
-stable `ship-op-<operation-id>.service` transient unit. The unit adopts or
-removes that staging file as part of its bounded workflow. The gateway returns
-the operation ID only after systemd accepted the unit and may then tail its
-journal. SSH loss does not kill or duplicate the unit; reconnect uses
-`operation inspect` or `operation logs`.
+request, then launch a stable `ship-op-<operation-id>.service` transient unit.
+The gateway returns the operation ID only after systemd accepted the unit and
+may then tail its journal. SSH loss does not kill or duplicate the unit;
+reconnect uses `operation inspect` or `operation logs`.
+
+Source no longer travels as a body: §7 pushes it. Any future body-bearing
+action (Resource restore) authorizes the forced identity from the header
+first, then streams the body to an operation-owned staging file while
+hashing, verifies length and digest, fsyncs the file and its directory, and
+only then persists the request and launches the unit. The gateway never
+holds a whole body in memory, and a crash never leaves a persisted request
+whose body is absent or unverified.
 
 ## 9. Locks
 
@@ -624,7 +652,9 @@ The barrier and periodic timer call the same `_reconcile` workflow:
 7. observe current loopback ports;
 8. compile and replace `/config/apps/http` under the edge lock;
 9. report missing dependencies and degraded processes;
-10. reap only objects proven unreferenced under retention policy.
+10. reap only objects proven unreferenced under retention policy — including
+    upload refs whose Version is gone, after which ordinary git maintenance
+    reclaims their objects.
 
 Reconcile accepts no candidate, warm parent, watch phase or incomplete deploy.
 It reads final committed intent and repairs projections. A missing `current`,
@@ -914,6 +944,51 @@ the cause and replacement invariant.
   images). This is a box-setup requirement, not merely a fixture choice.
 - Command overrides pass IMAGE then argv to podman with no separator
   token.
+
+### Decided by the source-transfer packet (P9, 2026-08-05)
+
+- **Ship deploys commits, not working trees.** `ship deploy` sends clean
+  `HEAD`; a dirty tree is refused. The commit SHA is the Version's source
+  identity. Cause: the working-tree snapshot forced Ship to own a parity
+  problem (its own `.dockerignore` engine, temp-index plumbing and an
+  object-negotiation protocol) whose header ceiling capped a context at
+  ~1,516 objects, buffered up to 512 MiB before authorization against §15,
+  wrote permanent loose objects into the user's own `.git`, and grew a
+  box-wide object store with no GC. Committed transport deletes all four
+  as a class: Podman applies `.dockerignore` to the checkout natively.
+- **Transport is standard `receive-pack` into per-App bare repositories**,
+  reached through the §8 forced-command allowlist. Per-App repositories,
+  never Git namespaces: git's own documentation states namespaces are not a
+  read-access boundary.
+- **Per-App repositories are created with `core.fsync=objects,derived-metadata,reference`
+  and `core.fsyncMethod=fsync`.** P9's first run lost object *content*
+  across a power cut after an ACKED push — empty loose object files and an
+  unresolvable commit while the ref survived. Without this config a git ref
+  is not a durable receipt. Like masking podman-auto-update, this is a
+  box-setup requirement, not a fixture preference.
+- **Two steps, and the build never runs in a hook.** Push lands an
+  immutable upload ref keyed by request ID; a bodyless `version.create`
+  then creates the operation and systemd unit. Git hooks die with the SSH
+  session (Dokku and Piku both carry this scar), so a hook may never build.
+  Client death between the steps leaves an inert ref, and retry is
+  idempotent by request ID.
+- **Upload refs are transport state, never product state.** Retention owns
+  their lifecycle: one ref per retained Version, pruned with the Version,
+  reclaimed by ordinary git maintenance. They never appear in records or
+  UX; a ref that becomes a second source of truth is a defect.
+- v0 accepts a full-history first push, and refuses SHA-256 repositories,
+  shallow clones, Git LFS and implicit submodule content. SHA-256 rejection
+  is server-enforced and proven; the client pre-checks all four for a clear
+  message, since P9 did not prove git's shallow-push behavior.
+- Rejected, with cause: fixing the hand-rolled negotiation (keeps an
+  unowned GC problem and re-derives git's machinery without its resume or
+  receipts); synthetic commits over push (orphans resend everything, and
+  chaining is complexity without commit identity); working-tree tar (the
+  recorded fallback only if dirty-tree deploy ever becomes a hard product
+  requirement — the one shape where dirty trees cost nothing); local build
+  plus registry, and box-pulls-from-provider (new infrastructure or an
+  external dependency; provider pull may return later as a CI trigger
+  feeding this same pipeline).
 
 ### Deferred design: image GC (2026-08-05, design only, not implemented)
 

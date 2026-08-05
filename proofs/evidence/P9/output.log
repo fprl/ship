@@ -1,0 +1,76 @@
+REFUSAL_GATE PASS id=133872969 name=ship-proof label=ship-proof ipv4=128.140.3.159
+local_git=git version 2.54.0
+local_uname=Darwin 25.5.0 arm64
+kernel=Linux 6.8.0-136-generic #136-Ubuntu SMP PREEMPT_DYNAMIC Wed Jul  1 21:53:05 UTC 2026 x86_64
+remote_git=git version 2.43.0
+systemd=systemd 255 (255.4-1ubuntu8.16)
+disk=
+Filesystem     Type 1K-blocks    Used Available Use% Mounted on
+/dev/sda1      ext4  39027964 2529320  34849052   7% /
+SETUP repo config appa: objects,derived-metadata,reference
+SETUP forced-command key installed
+AGED_REPO commits=300 head=[REDACTED] size=1.4G
+S1 DENIED upload_pack
+S1 DENIED shell
+S1 DENIED app_scope
+S1 DENIED traversal
+S1 DENIED fetch_via_ls_remote
+SUMMARY S1 verb allowlist: upload-pack, shell, foreign app, traversal, ls-remote all denied
+S5 appa before: loose=0 size_pack_kb=0
+S5 appa after first push: loose=0 size_pack_kb=41107
+refs/ship/upload/req-1 [REDACTED]
+SUMMARY S5a first push: 11272192 bytes on the wire in 6s (300-commit full history); SUMMARY S3a ref present, zero operations (inert)
+S3b accept#1=OPERATION op-req-1 LAUNCHED accept#2=OPERATION op-req-1 RUNNING
+SUMMARY S3b retry idempotent: two accepts, one operation
+SUMMARY S4 terminal result published by detached unit after client sessions ended
+SUMMARY S5b second push: 321536 bytes on the wire (first was 11272192)
+S2 before: loose=3 size_pack_kb=41107
+refs/ship/upload/req-1 [REDACTED]
+refs/ship/upload/req-2 [REDACTED]
+S2 after:  loose=3 size_pack_kb=41107
+refs/ship/upload/req-1 [REDACTED]
+refs/ship/upload/req-2 [REDACTED]
+SUMMARY S2 mid-push SIGKILL: no ref, quarantine cleaned
+notice: HEAD points to an unborn branch (master)
+SUMMARY S6 concurrent pushes: both refs correct, fsck clean
+SUMMARY S7 maxInputSize: oversized push rejected, appb empty
+S8 sha256 rejection: fatal: the receiving end does not support this repository's hash algorithm
+SUMMARY S8a sha256 push fails (message above)
+S8 shallow rejection: remote: fatal: pack exceeds maximum allowed size        
+error: remote unpack failed: unpack-objects abnormal exit
+To 128.140.3.159:appb
+SUMMARY S8b shallow push fails (message above)
+POWER_CUT CUT_A poweroff begin
+Waiting for stop_server (server: 133872969) ...
+Waiting for stop_server (server: 133872969) ... done
+Server 133872969 stopped
+HCLOUD status=off expected=off
+Waiting for start_server (server: 133872969) ...
+Waiting for start_server (server: 133872969) ... done
+Server 133872969 started
+HCLOUD status=running expected=running
+SSH_READY
+POWER_CUT CUT_A cycle complete
+S9A push_completed_before_cut=no
+notice: HEAD points to an unborn branch (master)
+S9A quarantine residue after cut: 0 dirs (product boot cleanup rule if >0)
+SUMMARY S9A power cut mid-push: fsck clean, retry landed identical ref, residue=0
+S9B push ACKED for [REDACTED]
+POWER_CUT CUT_B poweroff begin
+Waiting for stop_server (server: 133872969) ...
+Waiting for stop_server (server: 133872969) ... done
+Server 133872969 stopped
+HCLOUD status=off expected=off
+Waiting for start_server (server: 133872969) ...
+Waiting for start_server (server: 133872969) ... done
+Server 133872969 started
+HCLOUD status=running expected=running
+Read from remote host 128.140.3.159: Connection reset by peer
+SSH_READY
+POWER_CUT CUT_B cycle complete
+notice: HEAD points to an unborn branch (master)
+SUMMARY S9B-a acked push durable across power cut: 0 empty objects, commit resolvable, ref intact, fsck clean (core.fsync=objects,derived-metadata,reference)
+S9B op-req-cutb state after cut: request.json
+S9B retry: OPERATION op-req-cutb LAUNCHED
+SUMMARY S9B-b power cut at operation-create: retry converged to one operation with terminal result
+ALL SCENARIOS COMPLETE

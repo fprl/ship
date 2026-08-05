@@ -1,0 +1,8 @@
+local_git=git version 2.54.0
+local_uname=Darwin 25.5.0 arm64
+kernel=Linux 6.8.0-136-generic #136-Ubuntu SMP PREEMPT_DYNAMIC Wed Jul  1 21:53:05 UTC 2026 x86_64
+remote_git=git version 2.43.0
+systemd=systemd 255 (255.4-1ubuntu8.16)
+disk=
+Filesystem     Type 1K-blocks    Used Available Use% Mounted on
+/dev/sda1      ext4  39027964 2529320  34849052   7% /
