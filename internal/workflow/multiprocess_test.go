@@ -27,9 +27,11 @@ func TestMultiProcessDeployOrdersRoutesWorkersAndCommit(t *testing.T) {
 		if findCalls == 1 {
 			return nil, nil
 		}
+		deadWorker := managedProcess(target, shipruntime.ContainerName(target, "worker"), "worker")
+		deadWorker.Running = false
 		return []shipruntime.ManagedContainer{
 			managedProcess(parent, "parent-web", "web"), managedProcess(parent, "parent-api", "api"), managedProcess(parent, "parent-worker", "worker"),
-			managedProcess(target, "target-web", "web"), managedProcess(target, "target-api", "api"),
+			managedProcess(target, "target-web", "web"), managedProcess(target, "target-api", "api"), deadWorker,
 		}, nil
 	}
 	CreateProcessContainer = func(v records.Version, process string) (string, error) {
@@ -51,6 +53,10 @@ func TestMultiProcessDeployOrdersRoutesWorkersAndCommit(t *testing.T) {
 		events = append(events, "stop:"+name)
 		return nil
 	}
+	RemoveExecution = func(name string) error {
+		events = append(events, "remove:"+name)
+		return nil
+	}
 	CompileProjection = func(inputs []edge.AppInput) ([]byte, error) {
 		events = append(events, "compile")
 		if len(inputs) != 1 || !reflect.DeepEqual(inputs[0].ProcessPorts, map[string]int{"web": 18080, "api": 18081}) {
@@ -64,7 +70,7 @@ func TestMultiProcessDeployOrdersRoutesWorkersAndCommit(t *testing.T) {
 	if err := RunDeploy(root, op); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"create:api", "ready:api", "create:web", "ready:web", "stop:parent-worker", "compile", "edge", "create:worker", "ready:worker", "watch"}
+	want := []string{"create:api", "ready:api", "create:web", "ready:web", "stop:parent-worker", "compile", "edge", "remove:" + shipruntime.ContainerName(target, "worker"), "create:worker", "ready:worker", "watch"}
 	if !reflect.DeepEqual(events, want) {
 		t.Fatalf("events = %#v, want %#v", events, want)
 	}
@@ -245,6 +251,44 @@ func TestMultiProcessReconcileEnsuresEveryProcessIndependently(t *testing.T) {
 		if !strings.Contains(output.String(), "process="+process) {
 			t.Fatalf("missing per-process degradation for %s: %q", process, output.String())
 		}
+	}
+}
+
+func TestEnsureProcessContainerRemovesExitedDeterministicNameBeforeCreate(t *testing.T) {
+	v := records.Version{App: "a_shop", ID: "v_2", SpecDigest: "spec"}
+	old := saveWorkflowHooks()
+	t.Cleanup(func() { restoreWorkflowHooks(old) })
+	events := []string{}
+	RemoveExecution = func(name string) error { events = append(events, "remove:"+name); return nil }
+	CreateProcessContainer = func(records.Version, string) (string, error) {
+		events = append(events, "create")
+		return "new", nil
+	}
+	dead := shipruntime.ManagedContainer{ID: "dead", Name: shipruntime.ContainerName(v, "worker"), Labels: map[string]string{
+		"ship.managed": "true", "ship.app": v.App, "ship.version": v.ID, "ship.process": "worker", "ship.spec": v.SpecDigest,
+	}}
+	name, fresh, err := ensureProcessContainer(v, "worker", []shipruntime.ManagedContainer{dead})
+	if err != nil || name != "new" || !fresh || !reflect.DeepEqual(events, []string{"remove:dead", "create"}) {
+		t.Fatalf("ensure exited worker: name=%q fresh=%v events=%v err=%v", name, fresh, events, err)
+	}
+}
+
+func TestEnsureProcessContainerReusesRunningExactMatch(t *testing.T) {
+	v := records.Version{App: "a_shop", ID: "v_2", SpecDigest: "spec"}
+	old := saveWorkflowHooks()
+	t.Cleanup(func() { restoreWorkflowHooks(old) })
+	removed, created := false, false
+	RemoveExecution = func(string) error { removed = true; return nil }
+	CreateProcessContainer = func(records.Version, string) (string, error) {
+		created = true
+		return "new", nil
+	}
+	running := shipruntime.ManagedContainer{ID: "running", Name: shipruntime.ContainerName(v, "worker"), Running: true, Labels: map[string]string{
+		"ship.managed": "true", "ship.app": v.App, "ship.version": v.ID, "ship.process": "worker", "ship.spec": v.SpecDigest,
+	}}
+	name, fresh, err := ensureProcessContainer(v, "worker", []shipruntime.ManagedContainer{running})
+	if err != nil || name != "running" || fresh || removed || created {
+		t.Fatalf("ensure running worker: name=%q fresh=%v removed=%v created=%v err=%v", name, fresh, removed, created, err)
 	}
 }
 

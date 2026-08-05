@@ -254,15 +254,11 @@ func candidateSet(v records.Version, currentVersion string) ([]string, []string,
 	containers := make([]string, 0, len(routed))
 	fresh := make([]string, 0, len(routed))
 	for _, process := range routed {
-		found := false
-		for _, item := range managed {
-			if !item.Running || !exactIdentity(item, v, process.Name) {
-				continue
-			}
-			name := item.ID
-			if name == "" {
-				name = item.Name
-			}
+		name, isFresh, err := ensureProcessContainer(v, process.Name, managed)
+		if err != nil {
+			return containers, fresh, err
+		}
+		if !isFresh {
 			port, err := ObservedPort(name, process.Port)
 			if err != nil {
 				return containers, fresh, err
@@ -271,15 +267,7 @@ func candidateSet(v records.Version, currentVersion string) ([]string, []string,
 				return containers, fresh, err
 			}
 			containers = append(containers, name)
-			found = true
-			break
-		}
-		if found {
 			continue
-		}
-		name, err := CreateProcessContainer(v, process.Name)
-		if err != nil {
-			return containers, fresh, err
 		}
 		containers = append(containers, name)
 		fresh = append(fresh, name)
@@ -292,6 +280,39 @@ func candidateSet(v records.Version, currentVersion string) ([]string, []string,
 		}
 	}
 	return containers, fresh, nil
+}
+
+// ensureProcessContainer reuses only a running execution with exact identity.
+// Any deterministic-name occupant that cannot be reused is removed before a
+// replacement is created, so every caller obeys SPEC §6.1.
+func ensureProcessContainer(v records.Version, processName string, managed []runtime.ManagedContainer) (string, bool, error) {
+	for _, item := range managed {
+		if item.Running && exactIdentity(item, v, processName) {
+			name := item.ID
+			if name == "" {
+				name = item.Name
+			}
+			return name, false, nil
+		}
+	}
+	deterministicName := runtime.ContainerName(v, processName)
+	for _, item := range managed {
+		if item.Name != deterministicName && !(!item.Running && exactIdentity(item, v, processName)) {
+			continue
+		}
+		name := containerIdentity(item)
+		if name == "" {
+			continue
+		}
+		if err := RemoveExecution(name); err != nil {
+			return "", false, err
+		}
+	}
+	name, err := CreateProcessContainer(v, processName)
+	if err != nil {
+		return "", false, err
+	}
+	return name, true, nil
 }
 
 func stopProductionWorkers(v records.Version) error {
@@ -329,20 +350,11 @@ func ensureProductionWorkers(v records.Version) error {
 		if routed[process.Name] {
 			continue
 		}
-		container := ""
-		for _, item := range managed {
-			if item.Running && exactIdentity(item, v, process.Name) {
-				container = containerIdentity(item)
-				break
-			}
-		}
-		if container == "" {
-			container, err = CreateProcessContainer(v, process.Name)
-			if err != nil {
-				degraded = append(degraded, process.Name)
-				log.Printf("ship deploy: worker degraded App=%s Version=%s process=%s stage=worker create: %v", v.App, v.ID, process.Name, err)
-				continue
-			}
+		container, _, ensureErr := ensureProcessContainer(v, process.Name, managed)
+		if ensureErr != nil {
+			degraded = append(degraded, process.Name)
+			log.Printf("ship deploy: worker degraded App=%s Version=%s process=%s stage=worker create: %v", v.App, v.ID, process.Name, ensureErr)
+			continue
 		}
 		port := 0
 		if process.Port > 0 {

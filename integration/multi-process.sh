@@ -242,17 +242,25 @@ worker_container_for() {
 
 worker_log_contains_start() {
   local container="$1"
-  ssh_proof_script "${container}" <<'EOF'
+  local deadline=$(( $(date +%s) + 30 ))
+  while (( $(date +%s) < deadline )); do
+    if ssh_proof_script "${container}" <<'EOF'
 set -euo pipefail
 podman logs --tail 100 "$1" | grep -Fq mp-worker-start
 EOF
+    then
+      return 0
+    fi
+    sleep 3
+  done
+  return 1
 }
 
 assert_worker_log() {
   local name="$1"
   local container="$2"
   if ! run_product_probe_with_timeout "${name}_WORKER_LOG" "${RUN_DIR}/${name}-worker-log.output" 30 worker_log_contains_start "${container}"; then
-    failure "${name}_WORKER_LOG_INVALID: worker logs do not contain mp-worker-start"
+    failure "${name}_WORKER_LOG_TIMEOUT: worker logs did not contain mp-worker-start within 30 seconds"
     return 1
   fi
 }
@@ -484,7 +492,7 @@ run_multi_fixture() {
   if ! assert_worker_log "DEPLOY_V2" "${WORKER_V2_CONTAINER}"; then return 1; fi
 
   if ! mutate_unhealthy_api; then return 1; fi
-  if ! run_product_probe_with_timeout "UNHEALTHY_CANDIDATE" "${RUN_DIR}/UNHEALTHY_CANDIDATE.wrapper-output" 600 deploy_unhealthy_expect_failure; then
+  if ! run_product_probe_with_timeout "UNHEALTHY_CANDIDATE" "${RUN_DIR}/UNHEALTHY_CANDIDATE.wrapper-output" 600 deploy_unhealthy_expect_failure UNHEALTHY_CANDIDATE; then
     failure "UNHEALTHY_CANDIDATE_COMMAND_FAILED: unhealthy deploy probe did not complete"
     return 1
   fi

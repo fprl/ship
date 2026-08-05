@@ -104,13 +104,16 @@ func reconcileApp(root string, app records.App, box manifest.BoxConfig) {
 		logReconcileDegraded(app.ID, "current Version image is missing: "+version.ImageDigest, nil)
 		return
 	}
+	usable := make([]shipruntime.ManagedContainer, 0, len(healthy))
 	for _, item := range healthy {
 		if exactIdentityAny(item, version) && item.Running {
+			usable = append(usable, item)
 			continue
 		}
 		if warmVersion != "" && warmVersion != version.ID {
 			parent, parentErr := records.LoadVersion(root, app.ID, warmVersion)
 			if parentErr == nil && routedProcessIdentity(item, parent) {
+				usable = append(usable, item)
 				continue
 			}
 		}
@@ -123,9 +126,10 @@ func reconcileApp(root string, app records.App, box manifest.BoxConfig) {
 	for _, process := range version.Processes {
 		currentContainer := currentContainers[process.Name]
 		if currentContainer == "" {
-			currentContainer, err = CreateProcessContainer(version, process.Name)
-			if err != nil {
-				logReconcileDegraded(app.ID, "current execution could not be created", err)
+			var ensureErr error
+			currentContainer, _, ensureErr = ensureProcessContainer(version, process.Name, usable)
+			if ensureErr != nil {
+				logReconcileDegraded(app.ID, "current execution could not be created", ensureErr)
 				continue
 			}
 			currentContainers[process.Name] = currentContainer
