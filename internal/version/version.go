@@ -172,35 +172,53 @@ func execute(root, operationID string, req records.OperationRequest) (operationP
 		return operationPayload{}, &stageError{stage: "build", err: err}
 	}
 
-	routes := []records.Route{}
-	if len(m.Processes) > 0 {
-		routes = append(routes, records.Route{Name: "web", Host: strings.TrimPrefix(req.App, "a_") + "." + box.Domain, Path: "/", Process: m.Processes[0].Name})
+	routes := make([]records.Route, 0, len(m.Routes))
+	for _, route := range m.Routes {
+		host := route.Host
+		// The manifest default is expressed against the registered box name,
+		// while serving is bound to the box domain from box.toml. Explicit route
+		// hosts remain the reviewed host values.
+		if route.Name == "web" && route.Path == "/" && host == strings.TrimPrefix(req.App, "a_")+"."+m.Box {
+			host = strings.TrimPrefix(req.App, "a_") + "." + box.Domain
+		}
+		routes = append(routes, records.Route{Name: route.Name, Host: host, Path: route.Path, Process: route.Process})
 	}
 	routed := make(map[string]bool, len(routes))
 	for _, route := range routes {
 		routed[route.Process] = true
 	}
 	processes := make([]records.Process, 0, len(m.Processes))
+	var imagePorts []int
+	imagePortsResolved := false
 	for _, resolved := range m.Processes {
 		port := 0
-		if resolved.Port != nil {
-			port = *resolved.Port
-		} else if routed[resolved.Name] {
-			exposed, inspectErr := PodmanRun(context.Background(), "inspect", "--format={{json .Config.ExposedPorts}}", imageDigest)
-			if inspectErr != nil {
-				return operationPayload{}, &stageError{stage: "resolve", err: inspectErr}
+		var parseErr error
+		if routed[resolved.Name] {
+			if resolved.Port != nil {
+				port = *resolved.Port
+			} else {
+				if !imagePortsResolved {
+					exposed, inspectErr := PodmanRun(context.Background(), "inspect", "--format={{json .Config.ExposedPorts}}", imageDigest)
+					if inspectErr != nil {
+						return operationPayload{}, &stageError{stage: "resolve", err: inspectErr}
+					}
+					imagePorts, parseErr = exposedPorts(exposed)
+					if parseErr != nil {
+						return operationPayload{}, &stageError{stage: "resolve", err: parseErr}
+					}
+					imagePortsResolved = true
+				}
+				port, parseErr = resolveProcessPort(resolved.Name, nil, true, imagePorts)
+				if parseErr != nil {
+					return operationPayload{}, &stageError{stage: "resolve", err: parseErr}
+				}
 			}
-			ports, parseErr := exposedPorts(exposed)
-			if parseErr != nil {
-				return operationPayload{}, &stageError{stage: "resolve", err: parseErr}
+			if resolved.Port != nil {
+				port, err = resolveProcessPort(resolved.Name, resolved.Port, true, nil)
+				if err != nil {
+					return operationPayload{}, &stageError{stage: "resolve", err: err}
+				}
 			}
-			if len(ports) != 1 {
-				return operationPayload{}, &stageError{stage: "resolve", err: fmt.Errorf("port is not explicit and image exposes %d ports; set process.port or expose exactly one port", len(ports))}
-			}
-			port = ports[0]
-		}
-		if routed[resolved.Name] && (port < 1 || port > 65535) {
-			return operationPayload{}, &stageError{stage: "resolve", err: errors.New("resolved port is outside 1..65535")}
 		}
 
 		process := records.Process{Name: resolved.Name, Port: port, HealthcheckHTTP: healthcheck(resolved.Healthcheck)}
@@ -374,11 +392,41 @@ func exposedPorts(data []byte) ([]int, error) {
 	return ports, nil
 }
 
+func resolveProcessPort(name string, declared *int, routed bool, exposed []int) (int, error) {
+	if !routed {
+		return 0, nil
+	}
+	if declared != nil {
+		if *declared < 1 || *declared > 65535 {
+			return 0, fmt.Errorf("process %q resolved port is outside 1..65535", name)
+		}
+		return *declared, nil
+	}
+	if len(exposed) != 1 {
+		return 0, fmt.Errorf("process %q has no declared port and image exposes %d ports; declare processes.%s.port or expose exactly one port", name, len(exposed), name)
+	}
+	return exposed[0], nil
+}
+
 func healthcheck(h *manifest.Healthcheck) string {
 	if h == nil {
 		return ""
 	}
-	return h.HTTP
+	if h.HTTP != "" {
+		return h.HTTP
+	}
+	if h.Command == nil {
+		return ""
+	}
+	encoded, err := json.Marshal(struct {
+		Kind  string   `json:"kind"`
+		Shell string   `json:"shell,omitempty"`
+		Args  []string `json:"args,omitempty"`
+	}{Kind: string(h.Command.Kind), Shell: h.Command.Shell, Args: h.Command.Args})
+	if err != nil {
+		return ""
+	}
+	return "command:" + string(encoded)
 }
 
 func cloneVars(vars map[string]string) map[string]string {

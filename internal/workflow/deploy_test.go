@@ -266,6 +266,7 @@ type workflowHooks struct {
 	ready    func(records.Version, string, string, int) error
 	image    func(string) bool
 	remove   func(string) error
+	stop     func(string) error
 	inspect  func(string) bool
 	find     func(string) ([]shipruntime.ManagedContainer, error)
 	compile  func([]edge.AppInput) ([]byte, error)
@@ -274,13 +275,13 @@ type workflowHooks struct {
 }
 
 func saveWorkflowHooks() workflowHooks {
-	h := workflowHooks{CreateProcessContainer, ObservedPort, ReadinessGate, ImageExists, RemoveExecution, InspectHealthy, FindManaged, CompileProjection, ActivateProjection, WatchServing}
+	h := workflowHooks{CreateProcessContainer, ObservedPort, ReadinessGate, ImageExists, RemoveExecution, StopExecution, InspectHealthy, FindManaged, CompileProjection, ActivateProjection, WatchServing}
 	InspectHealthy = func(string) bool { return true }
 	return h
 }
 
 func restoreWorkflowHooks(h workflowHooks) {
-	CreateProcessContainer, ObservedPort, ReadinessGate, ImageExists, RemoveExecution, InspectHealthy, FindManaged, CompileProjection, ActivateProjection, WatchServing = h.create, h.port, h.ready, h.image, h.remove, h.inspect, h.find, h.compile, h.activate, h.watch
+	CreateProcessContainer, ObservedPort, ReadinessGate, ImageExists, RemoveExecution, StopExecution, InspectHealthy, FindManaged, CompileProjection, ActivateProjection, WatchServing = h.create, h.port, h.ready, h.image, h.remove, h.stop, h.inspect, h.find, h.compile, h.activate, h.watch
 }
 
 func deployFixture(t *testing.T, withParent bool) (string, records.Version, records.OperationRequest) {

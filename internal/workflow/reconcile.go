@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"errors"
+	"fmt"
 	"log"
 	"strings"
 	"syscall"
@@ -91,7 +92,7 @@ func reconcileApp(root string, app records.App, box manifest.BoxConfig) {
 	warmVersion := reconcileWarmParent(root, app.ID, current, box.RetentionParentsFor)
 	currentContainers := make(map[string]string)
 	for _, item := range healthy {
-		if !item.Running || !anyProcessIdentity(item, version) {
+		if !item.Running || !exactIdentityAny(item, version) {
 			continue
 		}
 		processName := item.Labels["ship.process"]
@@ -99,17 +100,17 @@ func reconcileApp(root string, app records.App, box manifest.BoxConfig) {
 			currentContainers[processName] = containerIdentity(item)
 		}
 	}
-	if len(currentContainers) < len(routedProcesses(version)) && !ImageExists(version.ImageDigest) {
+	if len(currentContainers) < len(version.Processes) && !ImageExists(version.ImageDigest) {
 		logReconcileDegraded(app.ID, "current Version image is missing: "+version.ImageDigest, nil)
 		return
 	}
 	for _, item := range healthy {
-		if anyProcessIdentity(item, version) && item.Running {
+		if exactIdentityAny(item, version) && item.Running {
 			continue
 		}
 		if warmVersion != "" && warmVersion != version.ID {
 			parent, parentErr := records.LoadVersion(root, app.ID, warmVersion)
-			if parentErr == nil && anyProcessIdentity(item, parent) {
+			if parentErr == nil && routedProcessIdentity(item, parent) {
 				continue
 			}
 		}
@@ -119,7 +120,7 @@ func reconcileApp(root string, app records.App, box manifest.BoxConfig) {
 		}
 	}
 
-	for _, process := range routedProcesses(version) {
+	for _, process := range version.Processes {
 		currentContainer := currentContainers[process.Name]
 		if currentContainer == "" {
 			currentContainer, err = CreateProcessContainer(version, process.Name)
@@ -129,13 +130,17 @@ func reconcileApp(root string, app records.App, box manifest.BoxConfig) {
 			}
 			currentContainers[process.Name] = currentContainer
 		}
-		port, portErr := ObservedPort(currentContainer, process.Port)
+		port := 0
+		var portErr error
+		if process.Port > 0 {
+			port, portErr = ObservedPort(currentContainer, process.Port)
+		}
 		if portErr != nil {
-			logReconcileDegraded(app.ID, "current execution port could not be observed", portErr)
+			logReconcileDegradedProcess(app.ID, version.ID, process.Name, "current execution port could not be observed", portErr)
 		} else if readinessErr := ReadinessGate(version, process.Name, currentContainer, port); readinessErr != nil {
 			// A known port remains routable even when the bounded health gate is
 			// unhealthy. activateAll uses that observed port below.
-			logReconcileDegraded(app.ID, "current execution is unhealthy", readinessErr)
+			logReconcileDegradedProcess(app.ID, version.ID, process.Name, "current execution is unhealthy", readinessErr)
 		}
 	}
 	// Reconcile repairs projections only; deploy step 9 exclusively performs retention.
@@ -164,10 +169,23 @@ func containerIdentity(item shipruntime.ManagedContainer) string {
 	return item.Name
 }
 
+func routedProcessIdentity(item shipruntime.ManagedContainer, v records.Version) bool {
+	for _, process := range routedProcesses(v) {
+		if exactIdentity(item, v, process.Name) {
+			return true
+		}
+	}
+	return false
+}
+
 func logReconcileDegraded(appID, message string, err error) {
 	if err == nil {
 		log.Printf("ship reconcile: degraded App=%s: %s", appID, message)
 		return
 	}
 	log.Printf("ship reconcile: degraded App=%s: %s: %v", appID, message, err)
+}
+
+func logReconcileDegradedProcess(appID, versionID, process, message string, err error) {
+	logReconcileDegraded(appID, fmt.Sprintf("Version=%s process=%s %s", versionID, process, message), err)
 }

@@ -114,6 +114,41 @@ func TestReadinessGateHTTPAndTimeout(t *testing.T) {
 	}
 }
 
+func TestReadinessGateCommandHealthcheckUsesContainerExecForms(t *testing.T) {
+	oldTimeout, oldEvery := readinessTimeout, readinessEvery
+	t.Cleanup(func() { readinessTimeout, readinessEvery = oldTimeout, oldEvery })
+	readinessTimeout, readinessEvery = 40*time.Millisecond, 5*time.Millisecond
+	for _, tc := range []struct {
+		name string
+		raw  string
+		want []string
+	}{
+		{name: "shell", raw: `command:{"kind":"shell","shell":"test -f /ready"}`, want: []string{"exec", "cid", "/bin/sh", "-c", "test -f /ready"}},
+		{name: "argv", raw: `command:{"kind":"exec","args":["/health", "--ready"]}`, want: []string{"exec", "cid", "/health", "--ready"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls [][]string
+			old := PodmanRun
+			t.Cleanup(func() { PodmanRun = old })
+			PodmanRun = func(ctx context.Context, args ...string) ([]byte, error) {
+				if ctx.Err() != nil {
+					t.Fatalf("command healthcheck context was already expired: %v", ctx.Err())
+				}
+				calls = append(calls, append([]string(nil), args...))
+				return nil, nil
+			}
+			v := testVersion("none")
+			v.Processes[0].HealthcheckHTTP = tc.raw
+			if err := ReadinessGate(v, "web", "cid", 0); err != nil {
+				t.Fatal(err)
+			}
+			if len(calls) != 1 || !reflect.DeepEqual(calls[0], tc.want) {
+				t.Fatalf("podman exec = %#v, want %#v", calls, tc.want)
+			}
+		})
+	}
+}
+
 func TestRemoveExecution(t *testing.T) {
 	var calls [][]string
 	old := PodmanRun
@@ -123,6 +158,22 @@ func TestRemoveExecution(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(calls, [][]string{{"rm", "--force", "--time=10", "candidate"}}) {
+		t.Fatalf("calls = %#v", calls)
+	}
+}
+
+func TestStopExecution(t *testing.T) {
+	var calls [][]string
+	old := PodmanRun
+	t.Cleanup(func() { PodmanRun = old })
+	PodmanRun = func(_ context.Context, args ...string) ([]byte, error) {
+		calls = append(calls, append([]string(nil), args...))
+		return nil, nil
+	}
+	if err := StopExecution("worker"); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(calls, [][]string{{"stop", "--time=10", "worker"}}) {
 		t.Fatalf("calls = %#v", calls)
 	}
 }
@@ -221,14 +272,15 @@ func TestCreateProcessContainerSelectsNamedProcess(t *testing.T) {
 		return nil, nil
 	}
 	v := testVersion("none")
-	v.Processes = append(v.Processes, records.Process{Name: "worker", Port: 9090, CommandForm: "exec", Exec: []string{"worker"}})
+	v.Vars = map[string]string{"TOKEN_MODE": "test", "Z_LAST": "3"}
+	v.Processes = append(v.Processes, records.Process{Name: "worker", CommandForm: "exec", Exec: []string{"worker"}, Limits: &records.ProcessLimits{Memory: "128m", CPU: 0.5}})
 	if _, err := CreateProcessContainer(v, "web"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := CreateProcessContainer(v, "worker"); err != nil {
 		t.Fatal(err)
 	}
-	if len(creates) != 2 || !contains(creates[0], "ship.process=web") || !contains(creates[1], "ship.process=worker") || !contains(creates[1], "127.0.0.1::9090") {
+	if len(creates) != 2 || !contains(creates[0], "ship.process=web") || !contains(creates[1], "ship.process=worker") || !contains(creates[1], "--env") || !contains(creates[1], "TOKEN_MODE=test") || !contains(creates[1], "--memory") || !contains(creates[1], "128m") || !contains(creates[1], "--cpus") || !contains(creates[1], "0.5") || contains(creates[1], "-p") {
 		t.Fatalf("process selections = %#v", creates)
 	}
 	if _, err := CreateProcessContainer(v, "missing"); err == nil || !strings.Contains(err.Error(), "missing") {

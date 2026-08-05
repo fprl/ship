@@ -9,6 +9,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"sort"
 	"strings"
 	"time"
 
@@ -27,6 +28,7 @@ var (
 	ReadinessGate          = runtime.ReadinessGate
 	ImageExists            = runtime.ImageExists
 	RemoveExecution        = runtime.RemoveExecution
+	StopExecution          = runtime.StopExecution
 	InspectHealthy         = runtime.InspectHealthy
 	FindManaged            = runtime.FindManaged
 	CompileProjection      = edge.CompileProjection
@@ -42,6 +44,19 @@ type stageFailure struct {
 	code  string
 	msg   string
 	err   error
+}
+
+type operationWarning struct {
+	stage     string
+	processes []string
+	message   string
+}
+
+func (w *operationWarning) Error() string {
+	if len(w.processes) == 0 {
+		return w.message
+	}
+	return fmt.Sprintf("%s: processes=%s: %s", w.stage, strings.Join(w.processes, ","), w.message)
 }
 
 func (e *stageFailure) Error() string {
@@ -115,8 +130,13 @@ func runDeployment(root string, op records.OperationRequest, reason string) (rec
 			return &stageFailure{stage: "validate", code: "box_config_invalid", msg: "box configuration could not be loaded", err: err}
 		}
 		expectedHost := appName + "." + box.Domain
-		if len(v.Routes) != 1 || v.Routes[0].Host != expectedHost {
-			return &stageFailure{stage: "validate", code: "route_host_refused", msg: "Version route host is not the auto-granted App subdomain"}
+		if len(v.Routes) == 0 {
+			return &stageFailure{stage: "validate", code: "route_missing", msg: "Version has no routes"}
+		}
+		for _, route := range v.Routes {
+			if route.Host != expectedHost {
+				return &stageFailure{stage: "validate", code: "route_host_refused", msg: "Version route host is not the auto-granted App subdomain"}
+			}
 		}
 
 		initialCurrent, currentErr := records.ReadCurrent(root, op.App)
@@ -134,11 +154,11 @@ func runDeployment(root string, op records.OperationRequest, reason string) (rec
 			currentVersion = currentDeployment.Version
 		}
 		candidateKept := false
-		containers, cleanupCandidate, err := candidate(v, currentVersion)
-		if cleanupCandidate {
+		_, freshContainers, err := candidateSet(v, currentVersion)
+		if len(freshContainers) != 0 {
 			defer func() {
 				if !candidateKept {
-					for _, container := range containers {
+					for _, container := range freshContainers {
 						if removeErr := RemoveExecution(container); removeErr != nil {
 							log.Printf("ship deploy: candidate cleanup failed container=%s error=%v", container, removeErr)
 						}
@@ -172,15 +192,32 @@ func runDeployment(root string, op records.OperationRequest, reason string) (rec
 		}
 
 		candidateKept = true
+		if currentVersion != "" {
+			parentVersion, loadErr := records.LoadVersion(root, op.App, currentVersion)
+			if loadErr != nil {
+				return &stageFailure{stage: "workers", code: "parent_worker_stop_failed", msg: "parent Version could not be loaded for worker cutover", err: loadErr}
+			}
+			if stopErr := stopProductionWorkers(parentVersion); stopErr != nil {
+				return &stageFailure{stage: "workers", code: "parent_worker_stop_failed", msg: "parent production-only processes could not be stopped", err: stopErr}
+			}
+		}
 		if err := activateAll(root, box.AdminSocket); err != nil {
 			return &stageFailure{stage: "edge", code: "serves_error", msg: "Caddy projection could not be activated", err: err}
 		}
+		workerWarning := ensureProductionWorkers(v)
 		if err := WatchServing(v.Routes[0].Host); err != nil {
 			return &stageFailure{stage: "watch", code: "serves_error", msg: "serving health did not recover", err: err}
 		}
 		payload = records.OperationPayload{VersionID: v.ID, DeploymentID: deploymentID, ImageDigest: v.ImageDigest}
+		if workerWarning != nil {
+			retentionWarning = workerWarning
+		}
 		if err := EnforceRetention(root, records.App{ID: op.App}, box, d); err != nil {
-			retentionWarning = err
+			if retentionWarning == nil {
+				retentionWarning = &operationWarning{stage: "retention_degraded", message: err.Error()}
+			} else {
+				retentionWarning = &operationWarning{stage: "selected_but_degraded", processes: warningProcesses(retentionWarning), message: retentionWarning.Error() + "; retention: " + err.Error()}
+			}
 			log.Printf("ship deploy: retention degraded App=%s: %v", op.App, err)
 		}
 		return nil
@@ -201,16 +238,21 @@ func rollbackTarget(root, appID string) (currentDeployment, versionID string, er
 }
 
 func candidate(v records.Version, currentVersion string) ([]string, bool, error) {
+	containers, fresh, err := candidateSet(v, currentVersion)
+	return containers, len(fresh) != 0 || currentVersion != v.ID, err
+}
+
+func candidateSet(v records.Version, currentVersion string) ([]string, []string, error) {
 	managed, err := FindManaged(v.App)
 	if err != nil {
-		return nil, false, err
+		return nil, nil, err
 	}
 	routed := routedProcesses(v)
 	if len(routed) == 0 {
-		return nil, false, errors.New("Version has no routed process")
+		return nil, nil, errors.New("Version has no routed process")
 	}
 	containers := make([]string, 0, len(routed))
-	created := false
+	fresh := make([]string, 0, len(routed))
 	for _, process := range routed {
 		found := false
 		for _, item := range managed {
@@ -223,10 +265,10 @@ func candidate(v records.Version, currentVersion string) ([]string, bool, error)
 			}
 			port, err := ObservedPort(name, process.Port)
 			if err != nil {
-				return containers, currentVersion != v.ID, err
+				return containers, fresh, err
 			}
 			if err := ReadinessGate(v, process.Name, name, port); err != nil {
-				return containers, currentVersion != v.ID, err
+				return containers, fresh, err
 			}
 			containers = append(containers, name)
 			found = true
@@ -237,19 +279,101 @@ func candidate(v records.Version, currentVersion string) ([]string, bool, error)
 		}
 		name, err := CreateProcessContainer(v, process.Name)
 		if err != nil {
-			return containers, true, err
+			return containers, fresh, err
 		}
-		created = true
 		containers = append(containers, name)
+		fresh = append(fresh, name)
 		port, err := ObservedPort(name, process.Port)
 		if err != nil {
-			return containers, true, err
+			return containers, fresh, err
 		}
 		if err := ReadinessGate(v, process.Name, name, port); err != nil {
-			return containers, true, err
+			return containers, fresh, err
 		}
 	}
-	return containers, created || currentVersion != v.ID, nil
+	return containers, fresh, nil
+}
+
+func stopProductionWorkers(v records.Version) error {
+	managed, err := FindManaged(v.App)
+	if err != nil {
+		return err
+	}
+	routed := make(map[string]bool, len(v.Routes))
+	for _, route := range v.Routes {
+		routed[route.Process] = true
+	}
+	for _, item := range managed {
+		process := item.Labels["ship.process"]
+		if !item.Running || routed[process] || !exactIdentityAny(item, v) {
+			continue
+		}
+		if err := StopExecution(containerIdentity(item)); err != nil {
+			return fmt.Errorf("stop process %q: %w", process, err)
+		}
+	}
+	return nil
+}
+
+func ensureProductionWorkers(v records.Version) error {
+	managed, err := FindManaged(v.App)
+	if err != nil {
+		return &operationWarning{stage: "selected_but_degraded", message: "stage=worker managed executions could not be discovered: " + err.Error()}
+	}
+	routed := make(map[string]bool, len(v.Routes))
+	for _, route := range v.Routes {
+		routed[route.Process] = true
+	}
+	degraded := make([]string, 0)
+	for _, process := range v.Processes {
+		if routed[process.Name] {
+			continue
+		}
+		container := ""
+		for _, item := range managed {
+			if item.Running && exactIdentity(item, v, process.Name) {
+				container = containerIdentity(item)
+				break
+			}
+		}
+		if container == "" {
+			container, err = CreateProcessContainer(v, process.Name)
+			if err != nil {
+				degraded = append(degraded, process.Name)
+				log.Printf("ship deploy: worker degraded App=%s Version=%s process=%s stage=worker create: %v", v.App, v.ID, process.Name, err)
+				continue
+			}
+		}
+		port := 0
+		if process.Port > 0 {
+			port, err = ObservedPort(container, process.Port)
+			if err != nil {
+				degraded = append(degraded, process.Name)
+				log.Printf("ship deploy: worker degraded App=%s Version=%s process=%s stage=worker port: %v", v.App, v.ID, process.Name, err)
+				continue
+			}
+		}
+		if err := ReadinessGate(v, process.Name, container, port); err != nil {
+			degraded = append(degraded, process.Name)
+			log.Printf("ship deploy: worker degraded App=%s Version=%s process=%s stage=worker readiness: %v", v.App, v.ID, process.Name, err)
+		}
+	}
+	if len(degraded) == 0 {
+		return nil
+	}
+	sort.Strings(degraded)
+	return &operationWarning{stage: "selected_but_degraded", processes: degraded, message: "stage=worker readiness failed"}
+}
+
+func warningProcesses(err error) []string {
+	if warning, ok := err.(*operationWarning); ok {
+		return append([]string(nil), warning.processes...)
+	}
+	return nil
+}
+
+func exactIdentityAny(item runtime.ManagedContainer, v records.Version) bool {
+	return item.Labels["ship.managed"] == "true" && item.Labels["ship.app"] == v.App && item.Labels["ship.version"] == v.ID && item.Labels["ship.spec"] == v.SpecDigest
 }
 
 func exactIdentity(item runtime.ManagedContainer, v records.Version, processName string) bool {
@@ -401,8 +525,12 @@ func watchServingWith(host string, do func(*http.Request) (*http.Response, error
 func writeResult(root string, op records.OperationRequest, start time.Time, stage string, success bool, code, message string, payload records.OperationPayload, warning error) error {
 	result := records.OperationResult{Schema: 1, ID: op.ID, Action: op.Action, Success: success, StartTime: protocol.NewTimestamp(start), EndTime: protocol.NewTimestamp(time.Now().UTC()), Stage: stage, Payload: payload}
 	if warning != nil {
-		result.Stage = "retention_degraded"
-		log.Printf("ship operation: retention warning operation=%s: %v", op.ID, warning)
+		if typed, ok := warning.(*operationWarning); ok {
+			result.Stage = typed.stage
+		} else {
+			result.Stage = "retention_degraded"
+		}
+		log.Printf("ship operation: warning operation=%s: %v", op.ID, warning)
 	}
 	if !success {
 		result.Error = &records.OperationError{Code: code, Message: message}

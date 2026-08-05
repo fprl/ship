@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"ship/internal/manifest"
 	"ship/internal/protocol"
 	"ship/internal/records"
 )
@@ -133,6 +134,44 @@ func TestParseImageDigest(t *testing.T) {
 				t.Fatalf("parseImageDigest() = %q, %v, want %q", got, err, tc.want)
 			}
 		})
+	}
+}
+
+func TestResolveProcessPortPerRoutedProcess(t *testing.T) {
+	declared := 8080
+	for _, tc := range []struct {
+		name     string
+		declared *int
+		routed   bool
+		exposed  []int
+		want     int
+		message  string
+	}{
+		{name: "declared", declared: &declared, routed: true, exposed: []int{9000, 9001}, want: 8080},
+		{name: "single expose", routed: true, exposed: []int{9000}, want: 9000},
+		{name: "worker never publishes", declared: &declared, routed: false, exposed: []int{9000}, want: 0},
+		{name: "zero expose", routed: true, message: "declare processes.api.port or expose exactly one port"},
+		{name: "multiple expose", routed: true, exposed: []int{9000, 9001}, message: "declare processes.api.port or expose exactly one port"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := resolveProcessPort("api", tc.declared, tc.routed, tc.exposed)
+			if tc.message != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.message) {
+					t.Fatalf("error = %v, want %q", err, tc.message)
+				}
+				return
+			}
+			if err != nil || got != tc.want {
+				t.Fatalf("port = %d, err=%v, want %d", got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestHealthcheckCommandIsCapturedInExecutionSpecString(t *testing.T) {
+	got := healthcheck(&manifest.Healthcheck{Command: &manifest.Command{Kind: manifest.CommandExec, Args: []string{"/health", "--ready"}}})
+	if !strings.HasPrefix(got, "command:") || !strings.Contains(got, `"kind":"exec"`) || !strings.Contains(got, `"/health"`) {
+		t.Fatalf("encoded command healthcheck = %q", got)
 	}
 }
 

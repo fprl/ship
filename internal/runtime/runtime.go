@@ -20,9 +20,10 @@ import (
 )
 
 const (
-	defaultReadinessTimeout = 60 * time.Second
-	defaultReadinessEvery   = time.Second
-	defaultStabilityWindow  = 10 * time.Second
+	defaultReadinessTimeout  = 60 * time.Second
+	defaultReadinessEvery    = time.Second
+	defaultStabilityWindow   = 10 * time.Second
+	commandHealthcheckPrefix = "command:"
 )
 
 var (
@@ -193,8 +194,17 @@ func ObservedPort(containerNameOrID string, guestPort int) (int, error) {
 	return 0, errors.New("podman port returned no loopback host port")
 }
 
-// ReadinessGate waits for HTTP success or for a no-healthcheck container to
-// remain running through the bounded stability window.
+type commandHealthcheck struct {
+	Kind  string   `json:"kind"`
+	Shell string   `json:"shell,omitempty"`
+	Args  []string `json:"args,omitempty"`
+}
+
+// ReadinessGate waits for HTTP success, command exit zero, or for a
+// no-healthcheck container to remain running through the bounded stability
+// window. The command form is stored in Process.HealthcheckHTTP using the
+// internal command: envelope because the durable records shape is frozen for
+// this increment.
 func ReadinessGate(v records.Version, processName, containerID string, observedPort int) error {
 	var process *records.Process
 	for i := range v.Processes {
@@ -205,6 +215,9 @@ func ReadinessGate(v records.Version, processName, containerID string, observedP
 	}
 	if process == nil {
 		return fmt.Errorf("process %q is not present in Version", processName)
+	}
+	if strings.HasPrefix(process.HealthcheckHTTP, commandHealthcheckPrefix) {
+		return commandReadiness(process.HealthcheckHTTP, containerID)
 	}
 	if process.HealthcheckHTTP == "" {
 		return stableRunning(containerID)
@@ -231,6 +244,56 @@ func ReadinessGate(v records.Version, processName, containerID string, observedP
 	}
 }
 
+func commandReadiness(encoded, container string) error {
+	var command commandHealthcheck
+	if err := json.Unmarshal([]byte(strings.TrimPrefix(encoded, commandHealthcheckPrefix)), &command); err != nil {
+		return &UnhealthyError{Container: container, Reason: "invalid command healthcheck: " + err.Error()}
+	}
+	var argv []string
+	switch command.Kind {
+	case "shell":
+		if command.Shell == "" {
+			return &UnhealthyError{Container: container, Reason: "empty shell command healthcheck"}
+		}
+		argv = []string{"/bin/sh", "-c", command.Shell}
+	case "exec":
+		if len(command.Args) == 0 {
+			return &UnhealthyError{Container: container, Reason: "empty argv command healthcheck"}
+		}
+		argv = append([]string(nil), command.Args...)
+	default:
+		return &UnhealthyError{Container: container, Reason: "unsupported command healthcheck form"}
+	}
+
+	deadline := time.Now().Add(readinessTimeout)
+	for {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return &UnhealthyError{Container: container, Reason: "readiness deadline exceeded"}
+		}
+		attempt := remaining
+		if attempt > readinessEvery {
+			attempt = readinessEvery
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), attempt)
+		_, err := PodmanRun(ctx, append([]string{"exec", container}, argv...)...)
+		cancel()
+		if err == nil {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return &UnhealthyError{Container: container, Reason: "readiness deadline exceeded"}
+		}
+		wait := readinessEvery
+		if remaining := time.Until(deadline); remaining < wait {
+			wait = remaining
+		}
+		if wait > 0 {
+			time.Sleep(wait)
+		}
+	}
+}
+
 func stableRunning(container string) error {
 	start := time.Now()
 	for time.Since(start) < stabilityWindow {
@@ -249,6 +312,16 @@ func stableRunning(container string) error {
 func RemoveExecution(containerNameOrID string) error {
 	if _, err := PodmanRun(context.Background(), "rm", "--force", "--time=10", containerNameOrID); err != nil {
 		return fmt.Errorf("podman rm: %w", err)
+	}
+	return nil
+}
+
+// StopExecution stops one long-running execution without removing it. A
+// stopped execution remains an observed object until retention or reconcile
+// proves that it is no longer needed.
+func StopExecution(containerNameOrID string) error {
+	if _, err := PodmanRun(context.Background(), "stop", "--time=10", containerNameOrID); err != nil {
+		return fmt.Errorf("podman stop: %w", err)
 	}
 	return nil
 }
