@@ -123,7 +123,7 @@ func TestReconcileAndDeployUseIdenticalCreateArgv(t *testing.T) {
 		return nil, nil
 	}
 
-	if _, _, err := candidate(v, ""); err != nil {
+	if _, _, err := candidateSet(v, ""); err != nil {
 		t.Fatal(err)
 	}
 	deployArgv := createArgv[0]

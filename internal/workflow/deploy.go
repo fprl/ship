@@ -237,11 +237,6 @@ func rollbackTarget(root, appID string) (currentDeployment, versionID string, er
 	return currentDeployment, versionID, nil
 }
 
-func candidate(v records.Version, currentVersion string) ([]string, bool, error) {
-	containers, fresh, err := candidateSet(v, currentVersion)
-	return containers, len(fresh) != 0 || currentVersion != v.ID, err
-}
-
 func candidateSet(v records.Version, currentVersion string) ([]string, []string, error) {
 	managed, err := FindManaged(v.App)
 	if err != nil {
@@ -258,19 +253,9 @@ func candidateSet(v records.Version, currentVersion string) ([]string, []string,
 		if err != nil {
 			return containers, fresh, err
 		}
-		if !isFresh {
-			port, err := ObservedPort(name, process.Port)
-			if err != nil {
-				return containers, fresh, err
-			}
-			if err := ReadinessGate(v, process.Name, name, port); err != nil {
-				return containers, fresh, err
-			}
-			containers = append(containers, name)
-			continue
+		if isFresh {
+			fresh = append(fresh, name)
 		}
-		containers = append(containers, name)
-		fresh = append(fresh, name)
 		port, err := ObservedPort(name, process.Port)
 		if err != nil {
 			return containers, fresh, err
@@ -278,6 +263,7 @@ func candidateSet(v records.Version, currentVersion string) ([]string, []string,
 		if err := ReadinessGate(v, process.Name, name, port); err != nil {
 			return containers, fresh, err
 		}
+		containers = append(containers, name)
 	}
 	return containers, fresh, nil
 }
@@ -320,10 +306,7 @@ func stopProductionWorkers(v records.Version) error {
 	if err != nil {
 		return err
 	}
-	routed := make(map[string]bool, len(v.Routes))
-	for _, route := range v.Routes {
-		routed[route.Process] = true
-	}
+	routed := routedSet(v)
 	for _, item := range managed {
 		process := item.Labels["ship.process"]
 		if !item.Running || routed[process] || !exactIdentityAny(item, v) {
@@ -341,10 +324,7 @@ func ensureProductionWorkers(v records.Version) error {
 	if err != nil {
 		return &operationWarning{stage: "selected_but_degraded", message: "stage=worker managed executions could not be discovered: " + err.Error()}
 	}
-	routed := make(map[string]bool, len(v.Routes))
-	for _, route := range v.Routes {
-		routed[route.Process] = true
-	}
+	routed := routedSet(v)
 	degraded := make([]string, 0)
 	for _, process := range v.Processes {
 		if routed[process.Name] {
@@ -392,11 +372,16 @@ func exactIdentity(item runtime.ManagedContainer, v records.Version, processName
 	return item.Labels["ship.managed"] == "true" && item.Labels["ship.app"] == v.App && item.Labels["ship.version"] == v.ID && item.Labels["ship.process"] == processName && item.Labels["ship.spec"] == v.SpecDigest
 }
 
-func routedProcesses(v records.Version) []records.Process {
+func routedSet(v records.Version) map[string]bool {
 	routed := make(map[string]bool, len(v.Routes))
 	for _, route := range v.Routes {
 		routed[route.Process] = true
 	}
+	return routed
+}
+
+func routedProcesses(v records.Version) []records.Process {
+	routed := routedSet(v)
 	processes := make([]records.Process, 0, len(routed))
 	for _, process := range v.Processes {
 		if routed[process.Name] {
@@ -404,15 +389,6 @@ func routedProcesses(v records.Version) []records.Process {
 		}
 	}
 	return processes
-}
-
-func anyProcessIdentity(item runtime.ManagedContainer, v records.Version) bool {
-	for _, process := range routedProcesses(v) {
-		if exactIdentity(item, v, process.Name) {
-			return true
-		}
-	}
-	return false
 }
 
 func activateAll(root, socket string) error {

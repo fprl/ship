@@ -45,6 +45,7 @@ type Process struct {
 	Limits      *Limits
 	Healthcheck *Healthcheck
 	Preview     bool
+	previewSet  bool
 }
 
 type Route struct {
@@ -155,7 +156,7 @@ func ParseAppManifest(data []byte) (Manifest, error) {
 		routeNames[route.Name] = true
 	}
 	for i := range m.Processes {
-		if _, explicit := processPreview(raw["processes"], m.Processes[i].Name); !explicit {
+		if !m.Processes[i].previewSet {
 			m.Processes[i].Preview = routed[m.Processes[i].Name]
 		}
 		if m.Processes[i].Healthcheck != nil && m.Processes[i].Healthcheck.HTTP != "" && m.Processes[i].Port == nil && !routed[m.Processes[i].Name] {
@@ -312,6 +313,7 @@ func parseProcessEntry(name string, x any, p *Process, v *validator) {
 		}
 	}
 	if _, ok := entry["preview"]; ok {
+		p.previewSet = true
 		preview, ok := entry["preview"].(bool)
 		if !ok {
 			v.add(base+".preview", "must be a boolean")
@@ -320,7 +322,9 @@ func parseProcessEntry(name string, x any, p *Process, v *validator) {
 		}
 	}
 	if x, ok := entry["command"]; ok {
-		parseCommand(x, p, base+".command", v)
+		if command, ok := parseCommand(x, base+".command", v); ok {
+			p.Command = *command
+		}
 	}
 	if x, ok := entry["port"]; ok {
 		if n, ok := integer(x); !ok {
@@ -339,18 +343,18 @@ func parseProcessEntry(name string, x any, p *Process, v *validator) {
 	}
 }
 
-func parseCommand(x any, p *Process, field string, v *validator) {
+func parseCommand(x any, field string, v *validator) (*Command, bool) {
 	switch c := x.(type) {
 	case string:
 		if c == "" {
 			v.add(field, "must not be empty")
-			return
+			return nil, false
 		}
-		p.Command = Command{Kind: CommandShell, Shell: c}
+		return &Command{Kind: CommandShell, Shell: c}, true
 	case []any:
 		if len(c) == 0 {
 			v.add(field, "exec command must not be empty")
-			return
+			return nil, false
 		}
 		args := make([]string, len(c))
 		for i, a := range c {
@@ -358,12 +362,13 @@ func parseCommand(x any, p *Process, field string, v *validator) {
 			args[i], ok = a.(string)
 			if !ok {
 				v.add(field, "exec command must contain only strings")
-				return
+				return nil, false
 			}
 		}
-		p.Command = Command{Kind: CommandExec, Args: args}
+		return &Command{Kind: CommandExec, Args: args}, true
 	default:
 		v.add(field, "must be a string or string array")
+		return nil, false
 	}
 }
 
@@ -420,40 +425,12 @@ func parseHealthcheck(x any, field string, v *validator) *Healthcheck {
 		}
 	}
 	if x, ok := m["command"]; ok {
-		command := parseHealthcheckCommand(x, field+".command", v)
-		h.Command = command
+		command, ok := parseCommand(x, field+".command", v)
+		if ok {
+			h.Command = command
+		}
 	}
 	return h
-}
-
-func parseHealthcheckCommand(x any, field string, v *validator) *Command {
-	command := &Command{}
-	switch c := x.(type) {
-	case string:
-		if c == "" {
-			v.add(field, "must not be empty")
-			return command
-		}
-		command.Kind, command.Shell = CommandShell, c
-	case []any:
-		if len(c) == 0 {
-			v.add(field, "exec command must not be empty")
-			return command
-		}
-		command.Kind = CommandExec
-		command.Args = make([]string, len(c))
-		for i, arg := range c {
-			value, ok := arg.(string)
-			if !ok {
-				v.add(field, "exec command must contain only strings")
-				return command
-			}
-			command.Args[i] = value
-		}
-	default:
-		v.add(field, "must be a string or string array")
-	}
-	return command
 }
 
 // parseRoutes validates route hosts only as hostname syntax. Grant enforcement
@@ -566,23 +543,6 @@ func parseStringList(x any, field string, v *validator) []string {
 		}
 	}
 	return result
-}
-
-func processPreview(x any, name string) (bool, bool) {
-	m, ok := x.(map[string]any)
-	if !ok {
-		return false, false
-	}
-	entry, ok := m[name].(map[string]any)
-	if !ok {
-		return false, false
-	}
-	value, ok := entry["preview"]
-	if !ok {
-		return false, false
-	}
-	preview, ok := value.(bool)
-	return preview, ok
 }
 
 func parseVars(x any, out map[string]string, v *validator) {
