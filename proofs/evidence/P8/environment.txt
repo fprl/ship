@@ -1,0 +1,13 @@
+kernel=Linux 6.8.0-136-generic #136-Ubuntu SMP PREEMPT_DYNAMIC Wed Jul  1 21:53:05 UTC 2026 x86_64
+architecture=x86_64
+root_filesystem=ext4
+root_mount=/dev/sda1 /      ext4
+proof_filesystem=
+podman=podman version 4.9.3
+sqlite_image=3.45.3 2024-04-15 13:34:05 8653b758870e6ef0c98d46b3ace27849054af85da891eb121e9aaa537f1e8355 (64-bit)
+systemd=systemd 255 (255.4-1ubuntu8.16)
+subuid=containers:100000:65536
+subgid=containers:100000:65536
+disk=
+Filesystem     Type 1K-blocks    Used Available Use% Mounted on
+/dev/sda1      ext4  39027964 2311136  35067236   7% /

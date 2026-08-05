@@ -1,0 +1,164 @@
+REFUSAL_GATE PASS id=133872969 name=ship-proof label=ship-proof ipv4=128.140.3.159
+kernel=Linux 6.8.0-136-generic #136-Ubuntu SMP PREEMPT_DYNAMIC Wed Jul  1 21:53:05 UTC 2026 x86_64
+architecture=x86_64
+root_filesystem=ext4
+root_mount=/dev/sda1 /      ext4
+podman=podman version 4.9.3
+sqlite_host=unavailable
+systemd=systemd 255 (255.4-1ubuntu8.16)
+subuid=containers:100000:65536
+subgid=containers:100000:65536
+disk=
+Filesystem     Type 1K-blocks    Used Available Use% Mounted on
+/dev/sda1      ext4  39027964 2285008  35093364   7% /
+STEP 1/4: FROM docker.io/library/alpine:3.20
+STEP 2/4: RUN apk add --no-cache sqlite
+--> Using cache [REDACTED]
+--> 3671e3aeedc7
+STEP 3/4: COPY writer.sh reader.sh backup.sh /usr/local/bin/
+--> b497f9c554d2
+STEP 4/4: RUN chmod 0755 /usr/local/bin/writer.sh /usr/local/bin/reader.sh /usr/local/bin/backup.sh
+COMMIT localhost/ship-p8:fixture
+--> d40752f85737
+Successfully tagged localhost/ship-p8:fixture
+[REDACTED]
+SETUP image=localhost/ship-p8:fixture
+SCENARIO1 writer_uid_map=
+         0     107168       1024
+SCENARIO1 reader_uid_map=
+         0     108192       1024
+SCENARIO1 PASS locking=wal reader=concurrent different_auto_maps=true integrity=ok
+wal
+CRASH_READY pending=1
+SCENARIO2 before_remove pending_rows=0 integrity=ok
+time="2026-08-05T10:44:52Z" level=warning msg="StopSignal SIGTERM failed to stop container ship-p8-writer in 10 seconds, resorting to SIGKILL"
+wal
+RECOVERED marker=1 integrity=ok
+SCENARIO2 PASS forced_remove=SIGKILL lock_released=true wal_recovery=true integrity=ok
+wal
+ACK marker=1
+ACK marker=2
+ACK marker=3
+ACK marker=4
+ACK marker=5
+ACK marker=6
+ACK marker=7
+ACK marker=8
+ACK marker=9
+ACK marker=10
+ACK marker=11
+ACK marker=12
+ACK marker=13
+ACK marker=14
+ACK marker=15
+ACK marker=16
+ACK marker=17
+ACK marker=18
+ACK marker=19
+ACK marker=20
+ACK marker=21
+ACK marker=22
+ACK marker=23
+ACK marker=24
+ACK marker=25
+CUT_READY cut=1 baseline=25 pending=26
+SCENARIO3 cut=1 CUT_READY observed
+SCENARIO3 cut=1 poweroff begin
+Waiting for stop_server (server: 133872969) ...
+Waiting for stop_server (server: 133872969) ... done
+Server 133872969 stopped
+HCLOUD status=off expected=off
+Waiting for start_server (server: 133872969) ...
+Waiting for start_server (server: 133872969) ... done
+Server 133872969 started
+HCLOUD status=running expected=running
+SSH_READY
+SCENARIO3 cut=1 power cycle complete
+SCENARIO3 cut=1 ready=CUT_READY cut=1 baseline=25 pending=26 ack_count=25 baseline=25 rows=25 min=1 max=25 pending_rows=0 journal_mode=wal integrity=ok
+SCENARIO5 cut=1 acked_durability=ok every_acked_marker_present=true unacked_pending_absent=true
+wal
+ACK marker=1
+ACK marker=2
+ACK marker=3
+ACK marker=4
+ACK marker=5
+ACK marker=6
+ACK marker=7
+ACK marker=8
+ACK marker=9
+ACK marker=10
+ACK marker=11
+ACK marker=12
+ACK marker=13
+ACK marker=14
+ACK marker=15
+ACK marker=16
+ACK marker=17
+ACK marker=18
+ACK marker=19
+ACK marker=20
+ACK marker=21
+ACK marker=22
+ACK marker=23
+ACK marker=24
+ACK marker=25
+CUT_READY cut=2 baseline=25 pending=26
+SCENARIO3 cut=2 CUT_READY observed
+SCENARIO3 cut=2 poweroff begin
+Waiting for stop_server (server: 133872969) ...
+Waiting for stop_server (server: 133872969) ... done
+Server 133872969 stopped
+HCLOUD status=off expected=off
+Waiting for start_server (server: 133872969) ...
+Waiting for start_server (server: 133872969) ... done
+Server 133872969 started
+HCLOUD status=running expected=running
+SSH_READY
+SCENARIO3 cut=2 power cycle complete
+SCENARIO3 cut=2 ready=CUT_READY cut=2 baseline=25 pending=26 ack_count=25 baseline=25 rows=25 min=1 max=25 pending_rows=0 journal_mode=wal integrity=ok
+SCENARIO5 cut=2 acked_durability=ok every_acked_marker_present=true unacked_pending_absent=true
+wal
+ACK marker=1
+ACK marker=2
+ACK marker=3
+ACK marker=4
+ACK marker=5
+ACK marker=6
+ACK marker=7
+ACK marker=8
+ACK marker=9
+ACK marker=10
+ACK marker=11
+ACK marker=12
+ACK marker=13
+ACK marker=14
+ACK marker=15
+ACK marker=16
+ACK marker=17
+ACK marker=18
+ACK marker=19
+ACK marker=20
+ACK marker=21
+ACK marker=22
+ACK marker=23
+ACK marker=24
+ACK marker=25
+CUT_READY cut=3 baseline=25 pending=26
+SCENARIO3 cut=3 CUT_READY observed
+SCENARIO3 cut=3 poweroff begin
+Waiting for stop_server (server: 133872969) ...
+Waiting for stop_server (server: 133872969) ... done
+Server 133872969 stopped
+HCLOUD status=off expected=off
+Waiting for start_server (server: 133872969) ...
+Waiting for start_server (server: 133872969) ... done
+Server 133872969 started
+HCLOUD status=running expected=running
+SSH_READY
+SCENARIO3 cut=3 power cycle complete
+SCENARIO3 cut=3 ready=CUT_READY cut=3 baseline=25 pending=26 ack_count=25 baseline=25 rows=25 min=1 max=25 pending_rows=0 journal_mode=wal integrity=ok
+SCENARIO5 cut=3 acked_durability=ok every_acked_marker_present=true unacked_pending_absent=true
+BACKUP integrity=ok copy_count=681
+time="2026-08-05T10:48:37Z" level=warning msg="StopSignal SIGTERM failed to stop container ship-p8-writer in 10 seconds, resorting to SIGKILL"
+SCENARIO4 PASS vacuum_into=true copy_count=681 source_count=890 copy_integrity=ok
+CLEANUP containers=removed

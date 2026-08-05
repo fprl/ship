@@ -1,9 +1,12 @@
 # Current packet: P8 — SQLite under idmapped mounts
 
-**Status:** IN PROGRESS. Authored 2026-08-05 after slice 3 closed green
-(all three exit tests pass post design-review blocker fixes). This is a
-proof packet under the `proofs/` rules: shell/Python fixtures only, no
-product Go, evidence frozen under `proofs/evidence/P8/`.
+**Status:** DONE. `proofs/evidence/P8/result.txt` records PASS: all five
+scenarios held on the proof server, including three hard power cuts with
+acked-commit durability and consistent `VACUUM INTO` under load. Extra
+finding, promoted to the proofs record: container stdout is not durable
+across reboots, so commit state must never rely on container logs.
+Slice 4's SQLite Resource proceeds on the proven idmapped-mount shape,
+pending Franco's budget-cut decisions in NEXT.
 
 **Cause:** Slice 4 (Resources) builds SQLite Resources on receiver-specific
 idmapped mounts. P2 proved generic file sharing under `--userns=auto`

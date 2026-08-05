@@ -1,0 +1,2 @@
+PASS
+SQLite WAL locking, SIGKILL recreation, three hard power cuts with acked-durability checks, and VACUUM INTO all passed through receiver-specific idmapped bind mounts with independent --userns=auto mappings.
