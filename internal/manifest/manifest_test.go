@@ -13,7 +13,7 @@ box = "push.romanolosada.com"
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m.App != "shop" || m.Box == "" || len(m.Processes) != 1 || m.Processes[0].Name != "web" || m.Processes[0].Command.Kind != CommandImageDefault {
+	if m.App != "shop" || m.Box == "" || len(m.Processes) != 1 || m.Processes[0].Name != "web" || m.Processes[0].Command.Kind != CommandImageDefault || !m.Processes[0].Preview || len(m.Routes) != 1 || m.Routes[0] != (Route{Name: "web", Host: "shop.push.romanolosada.com", Path: "/", Process: "web"}) {
 		t.Fatalf("manifest = %#v", m)
 	}
 }
@@ -52,7 +52,7 @@ unknown = true
 preview = true
 [processes.api]
 [processes.web.healthcheck]
-command = "check"
+http = "/healthz"
 [vars]
 BAD-NAME = "x"
 SECRET = "@secret"
@@ -66,12 +66,12 @@ SECRET = "@secret"
 		t.Fatalf("error = %T %v", err, err)
 	}
 	got := ve.Error()
-	for _, want := range []string{"webhook", "version_urls", "routes", "bindings", "unknown", "processes", "preview", "healthcheck.command", "vars.BAD-NAME", "vars.SECRET"} {
+	for _, want := range []string{"webhook", "version_urls", "bindings", "unknown", "vars.BAD-NAME", "vars.SECRET"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("error %q missing %q", got, want)
 		}
 	}
-	if len(ve.Errors) < 10 {
+	if len(ve.Errors) < 6 {
 		t.Fatalf("got %d errors, want every independent error: %#v", len(ve.Errors), ve.Errors)
 	}
 }
@@ -82,14 +82,6 @@ func TestParseAppManifestUnknownAndNamedRefusals(t *testing.T) {
 box="b"
 [processes]
 web={wat=true}`,
-		"healthcheck command": `app="a"
-box="b"
-[processes.web.healthcheck]
-command="x"`,
-		"preview": `app="a"
-box="b"
-[processes.web]
-preview=true`,
 		"secret": `app="a"
 box="b"
 [vars]
@@ -97,8 +89,174 @@ TOKEN="@secret"`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := ParseAppManifest([]byte(data))
-			if err == nil || !strings.Contains(err.Error(), map[string]string{"unknown process field": "unknown field", "healthcheck command": "unsupported", "preview": "unsupported", "secret": "@secret"}[name]) {
+			if err == nil || !strings.Contains(err.Error(), map[string]string{"unknown process field": "unknown field", "secret": "@secret"}[name]) {
 				t.Fatalf("error = %v", err)
+			}
+		})
+	}
+}
+
+func TestParseAppManifestThreeProcesses(t *testing.T) {
+	m, err := ParseAppManifest([]byte(`app = "shop"
+box = "box.example.com"
+[processes.web]
+port = 8080
+[processes.web.healthcheck]
+http = "/up"
+[processes.api]
+command = ["api", "--http"]
+port = 3001
+[processes.api.healthcheck]
+http = "/healthz"
+[processes.worker]
+command = "worker"
+[processes.worker.healthcheck]
+command = ["worker-health", "--once"]
+[routes.web]
+process = "web"
+hosts = ["shop.box.example.com"]
+paths = ["/"]
+[routes.api]
+process = "api"
+hosts = ["shop.box.example.com"]
+paths = ["/api"]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Processes) != 3 || m.Processes[0].Name != "api" || m.Processes[1].Name != "web" || m.Processes[2].Name != "worker" {
+		t.Fatalf("process order = %#v", m.Processes)
+	}
+	web, api, worker := m.Processes[1], m.Processes[0], m.Processes[2]
+	if !web.Preview || !api.Preview || worker.Preview || web.Healthcheck.HTTP != "/up" || api.Healthcheck.HTTP != "/healthz" {
+		t.Fatalf("preview/HTTP healthchecks = %#v", m.Processes)
+	}
+	if worker.Healthcheck == nil || worker.Healthcheck.Command == nil || worker.Healthcheck.Command.Kind != CommandExec || len(worker.Healthcheck.Command.Args) != 2 {
+		t.Fatalf("worker healthcheck = %#v", worker.Healthcheck)
+	}
+	if len(m.Routes) != 2 || m.Routes[0] != (Route{Name: "api", Host: "shop.box.example.com", Path: "/api", Process: "api"}) || m.Routes[1] != (Route{Name: "web", Host: "shop.box.example.com", Path: "/", Process: "web"}) {
+		t.Fatalf("routes = %#v", m.Routes)
+	}
+}
+
+func TestParseAppManifestPreviewDefaultsAndOverrides(t *testing.T) {
+	m, err := ParseAppManifest([]byte(`app = "shop"
+box = "box.example.com"
+[processes.web]
+preview = false
+[processes.worker]
+preview = true
+[routes.home]
+process = "web"
+hosts = ["shop.box.example.com"]
+paths = ["/"]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Processes[0].Name != "web" || m.Processes[0].Preview || m.Processes[1].Name != "worker" || !m.Processes[1].Preview {
+		t.Fatalf("preview values = %#v", m.Processes)
+	}
+}
+
+func TestParseAppManifestRouteExpansionIsDeterministic(t *testing.T) {
+	first, err := ParseAppManifest([]byte(`app = "shop"
+box = "box.example.com"
+[processes.web]
+port = 8080
+[routes.front]
+process = "web"
+hosts = ["www.shop.box.example.com", "shop.box.example.com"]
+paths = ["/z", "/"]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := ParseAppManifest([]byte(`app = "shop"
+box = "box.example.com"
+[processes.web]
+port = 8080
+[routes.front]
+process = "web"
+hosts = ["shop.box.example.com", "www.shop.box.example.com"]
+paths = ["/", "/z"]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(first.Routes) != 4 || len(second.Routes) != 4 {
+		t.Fatalf("expanded routes = %#v / %#v", first.Routes, second.Routes)
+	}
+	for i := range first.Routes {
+		if first.Routes[i] != second.Routes[i] || first.Routes[i].Name != "front-"+string(rune('1'+i)) {
+			t.Fatalf("routes[%d] = %#v / %#v", i, first.Routes, second.Routes)
+		}
+	}
+}
+
+func TestParseAppManifestNamedRefusals(t *testing.T) {
+	tests := map[string]string{
+		"duplicate names": `app="a"
+box="box.example.com"
+[processes.web]
+port=8080
+[routes.front]
+process="web"
+hosts=["a.box.example.com"]
+paths=["/"]
+[routes.front]
+process="web"
+hosts=["a.box.example.com"]
+paths=["/api"]`,
+		"both healthchecks": `app="a"
+box="box.example.com"
+[processes.web]
+port=8080
+[processes.web.healthcheck]
+http="/"
+command="check"`,
+		"portless non-routed HTTP healthcheck": `app="a"
+box="box.example.com"
+[processes.worker.healthcheck]
+http="/healthz"
+[routes]
+`,
+		"absent process": `app="a"
+box="box.example.com"
+[routes.missing]
+process="api"
+hosts=["a.box.example.com"]
+paths=["/"]`,
+		"foreign host": `app="a"
+box="box.example.com"
+[routes.foreign]
+process="web"
+hosts=["outside.example.net"]
+paths=["/"]`,
+		"bad path": `app="a"
+box="box.example.com"
+[routes.bad]
+process="web"
+hosts=["a.box.example.com"]
+paths=["health"]`,
+	}
+	for name, data := range tests {
+		t.Run(name, func(t *testing.T) {
+			_, err := ParseAppManifest([]byte(data))
+			if err == nil {
+				t.Fatal("accepted invalid manifest")
+			}
+			for _, want := range map[string][]string{
+				"duplicate names":                      {"duplicate semantic name"},
+				"both healthchecks":                    {"mutually exclusive"},
+				"portless non-routed HTTP healthcheck": {"requires a routed process or a declared port"},
+				"absent process":                       {"process does not exist"},
+				"foreign host":                         {"subdomain of the box domain"},
+				"bad path":                             {"beginning with /"},
+			}[name] {
+				if !strings.Contains(err.Error(), want) {
+					t.Fatalf("error %q missing %q", err, want)
+				}
 			}
 		})
 	}

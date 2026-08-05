@@ -33,7 +33,10 @@ type Limits struct {
 	CPU    float64
 }
 
-type Healthcheck struct{ HTTP string }
+type Healthcheck struct {
+	HTTP    string
+	Command *Command
+}
 
 type Process struct {
 	Name        string
@@ -41,15 +44,26 @@ type Process struct {
 	Port        *int
 	Limits      *Limits
 	Healthcheck *Healthcheck
+	Preview     bool
 }
 
-// Manifest is the resolved slice surface. The default production Route is
-// intentionally not included: the box resolves host <app>.<box-domain> and
-// path / after reading this manifest.
+type Route struct {
+	Name    string
+	Host    string
+	Path    string
+	Process string
+}
+
+// Manifest is the resolved slice surface. Routes are expanded to one host and
+// path pair each. When a named route expands to more than one pair, its output
+// names are <name>-1, <name>-2, ... in lexicographic host/path order. The
+// suffix is deliberately derived from sorted content, so equivalent TOML list
+// orderings resolve identically. A route with one pair keeps its declared name.
 type Manifest struct {
 	App       string
 	Box       string
 	Processes []Process
+	Routes    []Route
 	Vars      map[string]string
 }
 
@@ -90,6 +104,9 @@ var (
 func ParseAppManifest(data []byte) (Manifest, error) {
 	var raw map[string]any
 	if err := toml.Unmarshal(data, &raw); err != nil {
+		if strings.Contains(err.Error(), "already exists") {
+			return Manifest{}, fmt.Errorf("invalid TOML: duplicate semantic name: %w", err)
+		}
 		return Manifest{}, fmt.Errorf("invalid TOML: %w", err)
 	}
 	v := validator{}
@@ -105,11 +122,45 @@ func ParseAppManifest(data []byte) (Manifest, error) {
 	m.Box = stringValue(raw["box"], "box", &v)
 	if m.Box == "" {
 		v.add("box", "is required and must be non-empty")
+	} else if box, err := hostname(m.Box); err != nil {
+		v.add("box", err.Error())
+	} else {
+		m.Box = box
 	}
 	if _, ok := raw["processes"]; ok {
 		m.Processes = parseProcesses(raw["processes"], &v)
 	} else {
 		m.Processes = []Process{{Name: "web", Command: Command{Kind: CommandImageDefault}}}
+	}
+	processNames := make(map[string]bool, len(m.Processes))
+	for _, p := range m.Processes {
+		processNames[p.Name] = true
+	}
+	if _, ok := raw["routes"]; ok {
+		m.Routes = parseRoutes(raw["routes"], m.App, m.Box, processNames, &v)
+	} else {
+		if processNames["web"] {
+			m.Routes = []Route{{Name: "web", Host: m.App + "." + m.Box, Path: "/", Process: "web"}}
+		} else {
+			v.add("routes", "default route requires a web process")
+		}
+	}
+	routed := make(map[string]bool, len(m.Routes))
+	routeNames := make(map[string]bool, len(m.Routes))
+	for _, route := range m.Routes {
+		routed[route.Process] = true
+		if routeNames[route.Name] {
+			v.add("routes."+route.Name, "duplicate route name")
+		}
+		routeNames[route.Name] = true
+	}
+	for i := range m.Processes {
+		if _, explicit := processPreview(raw["processes"], m.Processes[i].Name); !explicit {
+			m.Processes[i].Preview = routed[m.Processes[i].Name]
+		}
+		if m.Processes[i].Healthcheck != nil && m.Processes[i].Healthcheck.HTTP != "" && m.Processes[i].Port == nil && !routed[m.Processes[i].Name] {
+			v.add("processes."+m.Processes[i].Name+".healthcheck.http", "requires a routed process or a declared port")
+		}
 	}
 	if vars, ok := raw["vars"]; ok {
 		parseVars(vars, m.Vars, &v)
@@ -175,7 +226,7 @@ func checkTop(raw map[string]any, known map[string]bool, v *validator) {
 			v.add(k, "unknown field")
 		}
 	}
-	for _, k := range []string{"webhook", "version_urls", "routes", "bindings", "backup"} {
+	for _, k := range []string{"webhook", "version_urls", "bindings", "backup"} {
 		if _, ok := raw[k]; ok {
 			v.add(k, "unsupported in this slice")
 		}
@@ -228,17 +279,14 @@ func parseProcesses(x any, v *validator) []Process {
 		v.add("processes", "must be a table")
 		return nil
 	}
-	if len(m) != 1 {
-		v.add("processes", "must contain exactly one process entry")
+	if len(m) == 0 {
+		v.add("processes", "must contain at least one process entry")
 	}
 	keys := make([]string, 0, len(m))
 	for k := range m {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	if len(keys) == 0 {
-		return nil
-	}
 	processes := make([]Process, 0, len(keys))
 	for _, name := range keys {
 		candidate := Process{Name: name, Command: Command{Kind: CommandImageDefault}}
@@ -264,7 +312,12 @@ func parseProcessEntry(name string, x any, p *Process, v *validator) {
 		}
 	}
 	if _, ok := entry["preview"]; ok {
-		v.add(base+".preview", "unsupported in this slice")
+		preview, ok := entry["preview"].(bool)
+		if !ok {
+			v.add(base+".preview", "must be a boolean")
+		} else {
+			p.Preview = preview
+		}
 	}
 	if x, ok := entry["command"]; ok {
 		parseCommand(x, p, base+".command", v)
@@ -289,8 +342,16 @@ func parseProcessEntry(name string, x any, p *Process, v *validator) {
 func parseCommand(x any, p *Process, field string, v *validator) {
 	switch c := x.(type) {
 	case string:
+		if c == "" {
+			v.add(field, "must not be empty")
+			return
+		}
 		p.Command = Command{Kind: CommandShell, Shell: c}
 	case []any:
+		if len(c) == 0 {
+			v.add(field, "exec command must not be empty")
+			return
+		}
 		args := make([]string, len(c))
 		for i, a := range c {
 			var ok bool
@@ -347,8 +408,10 @@ func parseHealthcheck(x any, field string, v *validator) *Healthcheck {
 			v.add(field+"."+k, "unknown field")
 		}
 	}
-	if _, ok := m["command"]; ok {
-		v.add(field+".command", "unsupported in this slice")
+	_, hasHTTP := m["http"]
+	_, hasCommand := m["command"]
+	if hasHTTP && hasCommand {
+		v.add(field, "http and command are mutually exclusive")
 	}
 	if x, ok := m["http"]; ok {
 		h.HTTP = stringValue(x, field+".http", v)
@@ -356,7 +419,175 @@ func parseHealthcheck(x any, field string, v *validator) *Healthcheck {
 			v.add(field+".http", "must be an absolute path beginning with /")
 		}
 	}
+	if x, ok := m["command"]; ok {
+		command := parseHealthcheckCommand(x, field+".command", v)
+		h.Command = command
+	}
 	return h
+}
+
+func parseHealthcheckCommand(x any, field string, v *validator) *Command {
+	command := &Command{}
+	switch c := x.(type) {
+	case string:
+		if c == "" {
+			v.add(field, "must not be empty")
+			return command
+		}
+		command.Kind, command.Shell = CommandShell, c
+	case []any:
+		if len(c) == 0 {
+			v.add(field, "exec command must not be empty")
+			return command
+		}
+		command.Kind = CommandExec
+		command.Args = make([]string, len(c))
+		for i, arg := range c {
+			value, ok := arg.(string)
+			if !ok {
+				v.add(field, "exec command must contain only strings")
+				return command
+			}
+			command.Args[i] = value
+		}
+	default:
+		v.add(field, "must be a string or string array")
+	}
+	return command
+}
+
+func parseRoutes(x any, app, box string, processNames map[string]bool, v *validator) []Route {
+	m, ok := x.(map[string]any)
+	if !ok {
+		v.add("routes", "must be a table")
+		return nil
+	}
+	keys := make([]string, 0, len(m))
+	for name := range m {
+		keys = append(keys, name)
+	}
+	sort.Strings(keys)
+	routes := make([]Route, 0, len(keys))
+	for _, name := range keys {
+		if !slugRE.MatchString(name) {
+			v.add("routes."+name, "route name must be a lowercase slug")
+		}
+		entry, ok := m[name].(map[string]any)
+		if !ok {
+			v.add("routes."+name, "must be a table")
+			continue
+		}
+		base := "routes." + name
+		for field := range entry {
+			if field != "process" && field != "hosts" && field != "paths" {
+				v.add(base+"."+field, "unknown field")
+			}
+		}
+		process := stringValue(entry["process"], base+".process", v)
+		if process == "" {
+			v.add(base+".process", "is required")
+		} else if !processNames[process] {
+			v.add(base+".process", "process does not exist")
+		}
+		hosts := parseStringList(entry["hosts"], base+".hosts", v)
+		paths := parseStringList(entry["paths"], base+".paths", v)
+		validHosts := make([]string, 0, len(hosts))
+		for i, host := range hosts {
+			field := fmt.Sprintf("%s.hosts[%d]", base, i)
+			normalized, err := hostname(host)
+			if err != nil {
+				v.add(field, "must be a valid hostname")
+				continue
+			}
+			if !allowedRouteHost(normalized, app, box) {
+				v.add(field, "must be the app default host or a subdomain of the box domain")
+				continue
+			}
+			validHosts = append(validHosts, normalized)
+		}
+		validPaths := make([]string, 0, len(paths))
+		for i, path := range paths {
+			field := fmt.Sprintf("%s.paths[%d]", base, i)
+			if path == "" || !utf8.ValidString(path) || !strings.HasPrefix(path, "/") {
+				v.add(field, "must be a non-empty path prefix beginning with /")
+				continue
+			}
+			validPaths = append(validPaths, path)
+		}
+		if len(validHosts) == 0 || len(validPaths) == 0 {
+			continue
+		}
+		pairs := make([]routePair, 0, len(validHosts)*len(validPaths))
+		for _, host := range validHosts {
+			for _, path := range validPaths {
+				pairs = append(pairs, routePair{host: host, path: path})
+			}
+		}
+		sort.Slice(pairs, func(i, j int) bool {
+			if pairs[i].host != pairs[j].host {
+				return pairs[i].host < pairs[j].host
+			}
+			return pairs[i].path < pairs[j].path
+		})
+		for i, pair := range pairs {
+			routeName := name
+			if len(pairs) > 1 {
+				routeName = fmt.Sprintf("%s-%d", name, i+1)
+			}
+			routes = append(routes, Route{Name: routeName, Host: pair.host, Path: pair.path, Process: process})
+		}
+	}
+	return routes
+}
+
+type routePair struct {
+	host string
+	path string
+}
+
+func parseStringList(x any, field string, v *validator) []string {
+	values, ok := x.([]any)
+	if !ok {
+		if x == nil {
+			v.add(field, "is required and must be a list of strings")
+		} else {
+			v.add(field, "must be a list of strings")
+		}
+		return nil
+	}
+	if len(values) == 0 {
+		v.add(field, "must not be empty")
+	}
+	result := make([]string, len(values))
+	for i, value := range values {
+		if s, ok := value.(string); ok {
+			result[i] = s
+		} else {
+			v.add(fmt.Sprintf("%s[%d]", field, i), "must be a string")
+		}
+	}
+	return result
+}
+
+func allowedRouteHost(host, app, box string) bool {
+	return host == app+"."+box || strings.HasSuffix(host, "."+box)
+}
+
+func processPreview(x any, name string) (bool, bool) {
+	m, ok := x.(map[string]any)
+	if !ok {
+		return false, false
+	}
+	entry, ok := m[name].(map[string]any)
+	if !ok {
+		return false, false
+	}
+	value, ok := entry["preview"]
+	if !ok {
+		return false, false
+	}
+	preview, ok := value.(bool)
+	return preview, ok
 }
 
 func parseVars(x any, out map[string]string, v *validator) {
