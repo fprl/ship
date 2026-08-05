@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"ship/internal/protocol"
-	"ship/internal/source"
 )
 
 func TestNewRequestUsesRandomLowercaseBase32AndEmptyDigest(t *testing.T) {
@@ -28,7 +27,7 @@ func TestNewRequestUsesRandomLowercaseBase32AndEmptyDigest(t *testing.T) {
 		t.Fatalf("request id = %q, want 26 lowercase unpadded base32 characters", req.RequestID)
 	}
 	digest := sha256.Sum256(nil)
-	if req.Protocol != protocol.Version || string(req.Args) != "{}" || req.BodyBytes != 0 || req.BodySHA256 != hex.EncodeToString(digest[:]) || req.ClientVersion != clientVersion {
+	if req.Protocol != protocol.Version || string(req.Args) != `{"commit":"","source_request":""}` || req.BodyBytes != 0 || req.BodySHA256 != hex.EncodeToString(digest[:]) || req.ClientVersion != clientVersion {
 		t.Fatalf("request = %#v", req)
 	}
 }
@@ -79,45 +78,11 @@ func TestDoUsesPinnedSSHAndReadsOneResponse(t *testing.T) {
 	}
 }
 
-func TestDoBodyWritesBytesAndProtocolRoundTrips(t *testing.T) {
-	dir := t.TempDir()
-	inputPath := filepath.Join(dir, "input")
-	script := filepath.Join(dir, "ssh")
-	contents := "#!/bin/sh\ncat > \"$SHIP_TEST_INPUT\"\nprintf '%s\\n' '{\"protocol\":1,\"request_id\":\"response\",\"ok\":true,\"result\":{\"action\":\"version.create\",\"operation\":\"op_test\"}}'\n"
-	if err := os.WriteFile(script, []byte(contents), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("SHIP_TEST_INPUT", inputPath)
-	old := SSHCommandPath
-	SSHCommandPath = script
-	t.Cleanup(func() { SSHCommandPath = old })
-	body := []byte("PACK\x00bytes")
-	req, err := NewBodyRequest("version.create", "demo", protocol.VersionCreateArgs{Tree: strings.Repeat("a", 40)}, "git-pack", body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := DoBody(context.Background(), Config{Target: "root@example", KnownHosts: "known_hosts", Identity: "identity"}, req, body); err != nil {
-		t.Fatal(err)
-	}
-	wire, err := os.ReadFile(inputPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	decoded, got, err := protocol.DecodeRequest(wire)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if decoded.BodyBytes != int64(len(body)) || decoded.BodySHA256 != req.BodySHA256 || string(got) != string(body) {
-		t.Fatalf("decoded request = %#v, body = %q", decoded, got)
-	}
-}
-
 func TestRunVersionCreateFakeSSHSuccess(t *testing.T) {
-	repo, expected, missing := fakeVersionRepo(t)
+	repo := fakeVersionRepo(t)
+	setupReceiveRepo(t)
 	count := filepath.Join(t.TempDir(), "count")
 	t.Setenv("SHIP_FAKE_SSH", "1")
-	t.Setenv("SHIP_FAKE_EXPECTED", expected)
-	t.Setenv("SHIP_FAKE_MISSING", missing)
 	t.Setenv("SHIP_FAKE_COUNT", count)
 	oldPath := SSHCommandPath
 	SSHCommandPath = fakeSSHBinary(t)
@@ -136,12 +101,11 @@ func TestRunVersionCreateFakeSSHSuccess(t *testing.T) {
 }
 
 func TestRunDeployWithoutVersionCreatesThenDeploysOneJSONLine(t *testing.T) {
-	repo, expected, missing := fakeVersionRepo(t)
+	repo := fakeVersionRepo(t)
+	setupReceiveRepo(t)
 	count := filepath.Join(t.TempDir(), "count")
 	t.Setenv("SHIP_FAKE_SSH", "1")
 	t.Setenv("SHIP_FAKE_DEPLOY", "1")
-	t.Setenv("SHIP_FAKE_EXPECTED", expected)
-	t.Setenv("SHIP_FAKE_MISSING", missing)
 	t.Setenv("SHIP_FAKE_COUNT", count)
 	oldPath := SSHCommandPath
 	SSHCommandPath = fakeSSHBinary(t)
@@ -229,11 +193,10 @@ func TestRunVersionCreateInvalidManifestRendersValidationErrors(t *testing.T) {
 }
 
 func TestRunVersionCreateFakeSSHFailureMapsTerminalError(t *testing.T) {
-	repo, expected, missing := fakeVersionRepo(t)
+	repo := fakeVersionRepo(t)
+	setupReceiveRepo(t)
 	count := filepath.Join(t.TempDir(), "count")
 	t.Setenv("SHIP_FAKE_SSH", "1")
-	t.Setenv("SHIP_FAKE_EXPECTED", expected)
-	t.Setenv("SHIP_FAKE_MISSING", missing)
 	t.Setenv("SHIP_FAKE_COUNT", count)
 	t.Setenv("SHIP_FAKE_FAIL", "1")
 	t.Cleanup(func() { _ = os.Unsetenv("SHIP_FAKE_FAIL") })
@@ -254,7 +217,7 @@ func TestRunVersionCreateFakeSSHFailureMapsTerminalError(t *testing.T) {
 	}
 }
 
-func fakeVersionRepo(t *testing.T) (string, string, string) {
+func fakeVersionRepo(t *testing.T) string {
 	t.Helper()
 	repo := t.TempDir()
 	for _, args := range [][]string{{"init", "-q"}, {"config", "user.email", "test@example"}, {"config", "user.name", "Test"}} {
@@ -273,27 +236,34 @@ func fakeVersionRepo(t *testing.T) (string, string, string) {
 	if err := os.WriteFile(filepath.Join(repo, "main.txt"), []byte("hello\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	captured, err := source.CaptureContext(repo)
-	if err != nil {
-		t.Fatal(err)
+	cmd := exec.Command("git", "add", ".")
+	cmd.Dir = repo
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git add: %v: %s", err, output)
 	}
-	t.Cleanup(func() { _ = captured.Close() })
-	missing := captured.ObjectIDs[0]
-	pack, err := captured.WritePack([]string{missing})
-	if err != nil {
-		t.Fatal(err)
+	cmd = exec.Command("git", "commit", "-qm", "initial")
+	cmd.Dir = repo
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git commit: %v: %s", err, output)
 	}
-	expected := filepath.Join(t.TempDir(), "expected.pack")
-	if err := os.WriteFile(expected, pack, 0o600); err != nil {
-		t.Fatal(err)
+	return repo
+}
+
+func setupReceiveRepo(t *testing.T) string {
+	t.Helper()
+	bare := filepath.Join(t.TempDir(), "box.git")
+	cmd := exec.Command("git", "init", "--bare", "-q", bare)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git init --bare: %v: %s", err, output)
 	}
-	return repo, expected, missing
+	t.Setenv("SHIP_TEST_RECEIVE_REPO", bare)
+	return bare
 }
 
 func fakeSSHBinary(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "ssh")
-	script := "#!/bin/sh\nexec \"$SHIP_TEST_BIN\" -test.run=TestFakeSSHProcess\n"
+	script := "#!/bin/sh\nfor arg in \"$@\"; do\n  case \"$arg\" in\n    git-receive-pack*) exec git receive-pack \"$SHIP_TEST_RECEIVE_REPO\" ;;\n  esac\ndone\nexec \"$SHIP_TEST_BIN\" -test.run=TestFakeSSHProcess\n"
 	if err := os.WriteFile(path, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -320,11 +290,8 @@ func TestFakeSSHProcess(t *testing.T) {
 		_ = protocol.EncodeResponse(os.Stdout, protocol.NewResult(req.RequestID, result))
 	}
 	switch req.Action {
-	case "source.negotiate":
-		respond(protocol.SourceNegotiateResult{Missing: []string{os.Getenv("SHIP_FAKE_MISSING")}})
 	case "version.create":
-		expected, _ := os.ReadFile(os.Getenv("SHIP_FAKE_EXPECTED"))
-		if !bytes.Equal(expected, body) {
+		if len(body) != 0 {
 			os.Exit(4)
 		}
 		respond(protocol.VersionCreateResult{Operation: "op_test"})
@@ -368,5 +335,35 @@ func TestDoNamesMissingConnectionSettings(t *testing.T) {
 	_, err = Do(context.Background(), Config{Target: "x", KnownHosts: "k"}, protocol.Request{})
 	if err == nil || !strings.Contains(err.Error(), "--identity") {
 		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestRemoteRefusalCollectsRemoteLines(t *testing.T) {
+	if got := remoteRefusal("remote: first reason\nremote: second reason\nother\n"); got != "first reason; second reason" {
+		t.Fatalf("remote refusal = %q", got)
+	}
+	if got := remoteRefusal("fatal: no remote explanation\n"); got != "" {
+		t.Fatalf("remote refusal = %q, want empty", got)
+	}
+}
+
+func TestShellQuoteAndSSHCommandLine(t *testing.T) {
+	if got := shellQuote("a'b"); got != "'a'\\''b'" {
+		t.Fatalf("shell quote = %q", got)
+	}
+	line := sshCommandLine(Config{KnownHosts: "known hosts", Identity: "id'file"})
+	for _, want := range []string{"BatchMode=yes", "IdentitiesOnly=yes", "StrictHostKeyChecking=yes", "UserKnownHostsFile='known hosts'", "-i 'id'\\''file'"} {
+		if !strings.Contains(line, want) {
+			t.Fatalf("ssh command line %q missing %q", line, want)
+		}
+	}
+}
+
+func TestPushErrorFormatting(t *testing.T) {
+	if got := (&PushError{Remote: "ref rejected", Cause: errors.New("exit status 1")}).Error(); got != "source push rejected: ref rejected" {
+		t.Fatalf("remote push error = %q", got)
+	}
+	if got := (&PushError{Cause: errors.New("exit status 1")}).Error(); got != "source push failed: exit status 1" {
+		t.Fatalf("local push error = %q", got)
 	}
 }

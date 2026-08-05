@@ -168,7 +168,7 @@ func TestMultiProcessWorkerFailureCommitsAndRollbackRecreatesParentWorker(t *tes
 	rollback := deployOp
 	rollback.ID = "op_multirollback"
 	rollback.Action = "rollback"
-	rollback.Tree = ""
+	rollback.Target = ""
 	if err := records.CreateOperationRequest(root, rollback); err != nil {
 		t.Fatal(err)
 	}
@@ -313,7 +313,7 @@ func multiDeployFixture(t *testing.T) (string, records.Version, records.Operatio
 	if err := records.WriteCurrent(root, "a_shop", parentDeployment.ID); err != nil {
 		t.Fatal(err)
 	}
-	op := records.OperationRequest{Schema: 1, ID: "op_multideploy", Action: "deploy", App: "a_shop", Actor: "m_alice", Sponsor: "m_alice", CreatedAt: now, Tree: target.ID}
+	op := records.OperationRequest{Schema: 1, ID: "op_multideploy", Action: "deploy", App: "a_shop", Actor: "m_alice", Sponsor: "m_alice", CreatedAt: now, Target: target.ID}
 	if err := records.CreateOperationRequest(root, op); err != nil {
 		t.Fatal(err)
 	}
@@ -322,7 +322,7 @@ func multiDeployFixture(t *testing.T) (string, records.Version, records.Operatio
 
 func multiVersion(t *testing.T, root, id string, now protocol.Timestamp, marker string) records.Version {
 	t.Helper()
-	v := records.Version{Schema: 1, ID: id, App: "a_shop", CreatedAt: now, Actor: "m_alice", Sponsor: "m_alice", SourceTree: strings.Repeat(marker, 40), ClientVersion: "test", ImageDigest: "sha256:" + strings.Repeat(marker, 64), Processes: []records.Process{
+	v := records.Version{Schema: 1, ID: id, App: "a_shop", CreatedAt: now, Actor: "m_alice", Sponsor: "m_alice", SourceCommit: strings.Repeat(marker, 40), SourceRequest: strings.Repeat("a", 26), ClientVersion: "test", ImageDigest: "sha256:" + strings.Repeat(marker, 64), Processes: []records.Process{
 		{Name: "api", CommandForm: "none", Port: 8081},
 		{Name: "web", CommandForm: "none", Port: 8080},
 		{Name: "worker", CommandForm: "exec", Exec: []string{"worker"}, HealthcheckHTTP: `command:{"kind":"exec","args":["/health"]}`},

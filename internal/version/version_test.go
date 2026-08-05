@@ -18,7 +18,7 @@ import (
 )
 
 func TestRunOperationPublishesV1ThenV2AndCleansBuild(t *testing.T) {
-	root, tree, pack := versionFixture(t, true, true)
+	root, commit := versionFixture(t, true, true)
 	config := filepath.Join(t.TempDir(), "box.toml")
 	if err := os.WriteFile(config, []byte("domain = \"example.test\"\n"), 0600); err != nil {
 		t.Fatal(err)
@@ -42,7 +42,7 @@ func TestRunOperationPublishesV1ThenV2AndCleansBuild(t *testing.T) {
 		return nil, nil
 	}
 
-	op1 := createVersionOperation(t, root, tree, pack)
+	op1 := createVersionOperation(t, root, commit)
 	if err := RunOperation(op1); err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +58,7 @@ func TestRunOperationPublishesV1ThenV2AndCleansBuild(t *testing.T) {
 		t.Fatalf("op1 result = %#v, err=%v", result1, err)
 	}
 
-	op2 := createVersionOperation(t, root, tree, nil)
+	op2 := createVersionOperation(t, root, commit)
 	if err := RunOperation(op2); err != nil {
 		t.Fatal(err)
 	}
@@ -68,13 +68,10 @@ func TestRunOperationPublishesV1ThenV2AndCleansBuild(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "source", "builds", op1)); !os.IsNotExist(err) {
 		t.Fatalf("build directory remained for op1: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(root, "operations", op1, "staging.pack")); !os.IsNotExist(err) {
-		t.Fatalf("staging remained for op1: %v", err)
-	}
 }
 
 func TestRunOperationFlushFailurePreventsVersionPublication(t *testing.T) {
-	root, tree, pack := versionFixture(t, true, true)
+	root, commit := versionFixture(t, true, true)
 	config := filepath.Join(t.TempDir(), "box.toml")
 	if err := os.WriteFile(config, []byte("domain = \"example.test\"\n"), 0600); err != nil {
 		t.Fatal(err)
@@ -92,7 +89,7 @@ func TestRunOperationFlushFailurePreventsVersionPublication(t *testing.T) {
 		return nil, errors.New("sync failed")
 	}
 
-	op := createVersionOperation(t, root, tree, pack)
+	op := createVersionOperation(t, root, commit)
 	if err := RunOperation(op); err == nil || !strings.Contains(err.Error(), "container storage durability flush failed") {
 		t.Fatalf("RunOperation error = %v", err)
 	}
@@ -201,55 +198,29 @@ func TestRouteHostGrantBoundary(t *testing.T) {
 	}
 }
 
-func TestRunOperationRefusesTreeWithWithheldObject(t *testing.T) {
-	root := t.TempDir()
-	if err := records.CreateApp(root, records.App{Schema: 1, ID: "a_demo", Name: "demo", CreatedAt: protocol.NewTimestamp(time.Now().UTC()), Creator: "m_bootstrap", Sponsor: "m_bootstrap"}); err != nil {
-		t.Fatal(err)
-	}
-	store := filepath.Join(root, "source", "objects")
-	if err := os.MkdirAll(filepath.Dir(store), 0700); err != nil {
-		t.Fatal(err)
-	}
-	runTestCommand(t, "git", "init", "--bare", "--quiet", store)
-	blob := strings.TrimSpace(string(runTestCommandInput(t, []byte("withheld\n"), "git", "--git-dir="+store, "hash-object", "-w", "--stdin")))
-	tree := strings.TrimSpace(string(runTestCommandInput(t, []byte("100644 blob "+blob+"\tapp.toml\n"), "git", "--git-dir="+store, "mktree")))
-	if err := os.Remove(filepath.Join(store, "objects", blob[:2], blob[2:])); err != nil {
-		t.Fatal(err)
-	}
-	op := createVersionOperation(t, root, tree, nil)
-	t.Setenv("SHIP_STORAGE_ROOT", root)
-	if err := RunOperation(op); err == nil {
-		t.Fatal("withheld tree object was accepted")
-	}
-	result, err := records.LoadOperationResult(root, op)
-	if err != nil || result.Success || result.Stage != "unpack" {
-		t.Fatalf("withheld-object result = %#v, err=%v", result, err)
-	}
-}
-
 func TestRunOperationWritesOneTerminalFailureAtEachStage(t *testing.T) {
 	tests := []struct {
 		name  string
 		stage string
-		setup func(t *testing.T, root, tree string)
+		setup func(t *testing.T, root, commit string)
 	}{
-		{name: "unpack", stage: "unpack", setup: func(t *testing.T, root, tree string) {}},
-		{name: "checkout", stage: "checkout", setup: func(t *testing.T, root, tree string) {}},
-		{name: "manifest", stage: "manifest", setup: func(t *testing.T, root, tree string) {}},
-		{name: "build", stage: "build", setup: func(t *testing.T, root, tree string) {}},
-		{name: "resolve", stage: "resolve", setup: func(t *testing.T, root, tree string) {}},
-		{name: "publish", stage: "publish", setup: func(t *testing.T, root, tree string) {}},
+		{name: "unpack", stage: "unpack", setup: func(t *testing.T, root, commit string) {}},
+		{name: "checkout", stage: "checkout", setup: func(t *testing.T, root, commit string) {}},
+		{name: "manifest", stage: "manifest", setup: func(t *testing.T, root, commit string) {}},
+		{name: "build", stage: "build", setup: func(t *testing.T, root, commit string) {}},
+		{name: "resolve", stage: "resolve", setup: func(t *testing.T, root, commit string) {}},
+		{name: "publish", stage: "publish", setup: func(t *testing.T, root, commit string) {}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			root, tree, pack := versionFixture(t, tc.name != "unpack" && tc.name != "manifest", tc.name != "resolve")
+			root, commit := versionFixture(t, tc.name != "unpack" && tc.name != "manifest", tc.name != "resolve")
 			config := filepath.Join(t.TempDir(), "box.toml")
 			if err := os.WriteFile(config, []byte("domain = \"example.test\"\n"), 0600); err != nil {
 				t.Fatal(err)
 			}
 			t.Setenv("SHIP_STORAGE_ROOT", root)
 			t.Setenv("SHIP_BOX_CONFIG", config)
-			tc.setup(t, root, tree)
+			tc.setup(t, root, commit)
 			oldGit, oldPodman := GitRun, PodmanRun
 			t.Cleanup(func() { GitRun, PodmanRun = oldGit, oldPodman })
 			GitRun = defaultGitRun
@@ -261,7 +232,7 @@ func TestRunOperationWritesOneTerminalFailureAtEachStage(t *testing.T) {
 			}
 			switch tc.stage {
 			case "unpack":
-				tree = strings.Repeat("a", 40)
+				commit = strings.Repeat("a", 40)
 			case "checkout":
 				old := GitRun
 				GitRun = func(ctx context.Context, dir string, env []string, stdin io.Reader, args ...string) ([]byte, error) {
@@ -281,7 +252,7 @@ func TestRunOperationWritesOneTerminalFailureAtEachStage(t *testing.T) {
 					return []byte("sha256:" + strings.Repeat("2", 64)), nil
 				}
 			}
-			op := createVersionOperation(t, root, tree, pack)
+			op := createVersionOperation(t, root, commit)
 			if err := RunOperation(op); err == nil {
 				t.Fatal("failure operation returned nil")
 			}
@@ -299,22 +270,26 @@ func TestRunOperationWritesOneTerminalFailureAtEachStage(t *testing.T) {
 	}
 }
 
-func versionFixture(t *testing.T, includeApp, explicitPort bool) (root, tree string, pack []byte) {
+func versionFixture(t *testing.T, includeApp, explicitPort bool) (root, commit string) {
 	t.Helper()
 	root = t.TempDir()
 	if err := records.CreateApp(root, records.App{Schema: 1, ID: "a_demo", Name: "demo", CreatedAt: protocol.NewTimestamp(time.Now().UTC()), Creator: "m_bootstrap", Sponsor: "m_bootstrap"}); err != nil {
 		t.Fatal(err)
 	}
-	store := filepath.Join(root, "source", "objects")
-	if err := os.MkdirAll(filepath.Dir(store), 0700); err != nil {
+	store, err := EnsureAppRepo(root, "a_demo")
+	if err != nil {
 		t.Fatal(err)
 	}
-	runTestCommand(t, "git", "init", "--bare", "--quiet", store)
+	if err := os.Remove(filepath.Join(store, "hooks", "pre-receive")); err != nil {
+		t.Fatal(err)
+	}
 	repo := filepath.Join(t.TempDir(), "repo")
 	if err := os.Mkdir(repo, 0700); err != nil {
 		t.Fatal(err)
 	}
 	runTestCommand(t, "git", "-C", repo, "init", "--quiet")
+	runTestCommand(t, "git", "-C", repo, "config", "user.email", "test@example.invalid")
+	runTestCommand(t, "git", "-C", repo, "config", "user.name", "Ship Test")
 	if includeApp {
 		port := ""
 		if explicitPort {
@@ -323,46 +298,22 @@ func versionFixture(t *testing.T, includeApp, explicitPort bool) (root, tree str
 		writeTestFile(t, filepath.Join(repo, "app.toml"), "app = \"demo\"\nbox = \"proof\"\n[processes.web]\n"+port+"[vars]\nFOO = \"bar\"\n")
 	}
 	writeTestFile(t, filepath.Join(repo, "Dockerfile"), "FROM scratch\n")
-	index := filepath.Join(t.TempDir(), "index")
-	runTestCommandEnv(t, []string{"GIT_INDEX_FILE=" + index}, "git", "-C", repo, "read-tree", "--empty")
-	var info bytes.Buffer
-	for _, name := range []string{"app.toml", "Dockerfile"} {
-		if !includeApp && name == "app.toml" {
-			continue
-		}
-		oid := strings.TrimSpace(string(runTestCommand(t, "git", "-C", repo, "hash-object", "-w", filepath.Join(repo, name))))
-		info.WriteString("100644 ")
-		info.WriteString(oid)
-		info.WriteString("\t")
-		info.WriteString(name)
-		info.WriteByte('\n')
-	}
-	runTestCommandEnvInput(t, []string{"GIT_INDEX_FILE=" + index}, info.Bytes(), "git", "-C", repo, "update-index", "--index-info")
-	tree = strings.TrimSpace(string(runTestCommandEnv(t, []string{"GIT_INDEX_FILE=" + index}, "git", "-C", repo, "write-tree")))
-	packCmd := exec.Command("git", "-C", repo, "pack-objects", "--stdout", "--revs")
-	packCmd.Stdin = strings.NewReader(tree + "\n")
-	var stderr bytes.Buffer
-	packCmd.Stderr = &stderr
-	pack, err := packCmd.Output()
-	if err != nil {
-		t.Fatalf("pack-objects: %v: %s", err, stderr.String())
-	}
-	return root, tree, pack
+	runTestCommand(t, "git", "-C", repo, "add", ".")
+	runTestCommand(t, "git", "-C", repo, "commit", "--quiet", "-m", "fixture")
+	commit = strings.TrimSpace(string(runTestCommand(t, "git", "-C", repo, "rev-parse", "HEAD")))
+	request := strings.Repeat("a", 26)
+	runTestCommand(t, "git", "-C", repo, "push", store, "HEAD:refs/ship/upload/"+request)
+	return root, commit
 }
 
-func createVersionOperation(t *testing.T, root, tree string, pack []byte) string {
+func createVersionOperation(t *testing.T, root, commit string) string {
 	t.Helper()
 	op, err := records.NewOperationID()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := records.CreateOperationRequest(root, records.OperationRequest{Schema: 1, ID: op, Action: "version.create", App: "a_demo", Actor: "m_bootstrap", Sponsor: "m_bootstrap", CreatedAt: protocol.NewTimestamp(time.Now().UTC()), Tree: tree}); err != nil {
+	if err := records.CreateOperationRequest(root, records.OperationRequest{Schema: 1, ID: op, Action: "version.create", App: "a_demo", Actor: "m_bootstrap", Sponsor: "m_bootstrap", CreatedAt: protocol.NewTimestamp(time.Now().UTC()), Commit: commit, SourceRequest: strings.Repeat("a", 26)}); err != nil {
 		t.Fatal(err)
-	}
-	if len(pack) != 0 {
-		if err := os.WriteFile(filepath.Join(root, "operations", op, "staging.pack"), pack, 0600); err != nil {
-			t.Fatal(err)
-		}
 	}
 	return op
 }

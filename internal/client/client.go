@@ -120,10 +120,16 @@ func (e *OperationError) Error() string {
 
 // NewRequest constructs a bodyless protocol-v1 request.
 func NewRequest(action, app string, args any) (protocol.Request, error) {
-	requestID, err := requestID()
+	id, err := requestID()
 	if err != nil {
 		return protocol.Request{}, fmt.Errorf("request id: %w", err)
 	}
+	return NewRequestWithID(id, action, app, args)
+}
+
+// NewRequestWithID is used when the request identity is already fixed by an
+// earlier phase, as version.create's is by the upload ref it names.
+func NewRequestWithID(requestID, action, app string, args any) (protocol.Request, error) {
 	if args == nil {
 		args = struct{}{}
 	}
@@ -139,16 +145,16 @@ func NewRequest(action, app string, args any) (protocol.Request, error) {
 	}, nil
 }
 
-func NewBodyRequest(action, app string, args any, bodyKind string, body []byte) (protocol.Request, error) {
-	req, err := NewRequest(action, app, args)
-	if err != nil {
-		return protocol.Request{}, err
-	}
-	hash := sha256.Sum256(body)
-	req.BodyKind = bodyKind
-	req.BodyBytes = int64(len(body))
-	req.BodySHA256 = hex.EncodeToString(hash[:])
-	return req, nil
+// NewBodyRequest is retained as a source-compatibility shim for old callers.
+// Body-bearing requests are no longer supported by the v0 client transport.
+func NewBodyRequest(action, app string, args any, _ string, _ []byte) (protocol.Request, error) {
+	return NewRequest(action, app, args)
+}
+
+// DoBody is retained as a source-compatibility shim. Use Do for the bodyless
+// envelope transport; source is transferred by PushCommit.
+func DoBody(ctx context.Context, cfg Config, req protocol.Request, _ []byte) (Result, error) {
+	return Do(ctx, cfg, req)
 }
 
 func requestID() (string, error) {
@@ -159,21 +165,13 @@ func requestID() (string, error) {
 	return strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(b)), nil
 }
 
-// Do sends one request through the system OpenSSH binary and accepts exactly
-// one strict JSON response line.
+// Do sends one bodyless request through the system OpenSSH binary and accepts
+// exactly one strict JSON response line. No action carries a body: source
+// arrives by git push (SPEC §7).
 func Do(ctx context.Context, cfg Config, req protocol.Request) (Result, error) {
-	return DoBody(ctx, cfg, req, nil)
-}
-
-// DoBody sends the request header followed by body, if any, over stdin. The
-// length and digest are always derived from the bytes actually sent.
-func DoBody(ctx context.Context, cfg Config, req protocol.Request, body []byte) (Result, error) {
 	if err := cfg.validate(); err != nil {
 		return Result{}, err
 	}
-	hash := sha256.Sum256(body)
-	req.BodyBytes = int64(len(body))
-	req.BodySHA256 = hex.EncodeToString(hash[:])
 	header, err := json.Marshal(req)
 	if err != nil {
 		return Result{}, fmt.Errorf("encode request: %w", err)
@@ -190,9 +188,6 @@ func DoBody(ctx context.Context, cfg Config, req protocol.Request, body []byte) 
 		return Result{}, &ConnectionError{Message: fmt.Sprintf("ssh failed: %s", diagnostic(err, stderr.String()))}
 	}
 	_, writeErr := stdin.Write(append(header, '\n'))
-	if writeErr == nil && len(body) != 0 {
-		_, writeErr = stdin.Write(body)
-	}
 	closeErr := stdin.Close()
 	if writeErr != nil {
 		_ = cmd.Process.Kill()
@@ -263,7 +258,7 @@ var pollInterval = 2 * time.Second
 var versionCreateDeadline = 15 * time.Minute
 var deployDeadline = 5 * time.Minute
 
-// RunVersionCreate captures, negotiates, uploads and waits for one Version.
+// RunVersionCreate pushes the committed HEAD, requests its build and waits.
 func RunVersionCreate(cfg Config, repoRoot, message string, jsonOut bool, out, errOut io.Writer) error {
 	_, err := runVersionCreate(cfg, repoRoot, message, jsonOut, !jsonOut, out, errOut)
 	return err
@@ -275,38 +270,32 @@ func runVersionCreate(cfg Config, repoRoot, message string, jsonOut, showProgres
 		return "", &ManifestError{Path: "app.toml", Cause: err}
 	}
 
-	ctx, err := source.CaptureContext(repoRoot)
+	snapshot, err := source.Inspect(repoRoot)
 	if err != nil {
 		return "", err
 	}
-	defer func() { _ = ctx.Close() }()
-
-	negotiate, err := NewRequest("source.negotiate", app, protocol.SourceNegotiateArgs{Tree: ctx.TreeID, Objects: ctx.ObjectIDs})
+	sourceRequest, err := requestID()
+	if err != nil {
+		return "", fmt.Errorf("request id: %w", err)
+	}
+	// Phase one: the push. Git streams, quarantines and validates the objects,
+	// then atomically creates one immutable upload ref. Until phase two is
+	// accepted that ref is inert, so dying here deploys nothing.
+	if err := PushCommit(context.Background(), cfg, app, snapshot, sourceRequest); err != nil {
+		return "", err
+	}
+	// Phase two: the bodyless build request, bound to that exact ref and commit
+	// and idempotent under its source request ID.
+	create, err := NewRequestWithID(sourceRequest, "version.create", app,
+		protocol.VersionCreateArgs{Commit: snapshot.Commit, SourceRequest: sourceRequest, Message: message})
 	if err != nil {
 		return "", err
 	}
-	negotiated, err := Do(context.Background(), cfg, negotiate)
-	if err != nil {
-		return "", renderCommandError(err, negotiated, jsonOut, out, errOut)
-	}
-	value, err := protocol.DecodeResult("source.negotiate", negotiated.Response.Result)
-	if err != nil {
-		return "", err
-	}
-	missing := value.(protocol.SourceNegotiateResult).Missing
-	pack, err := ctx.WritePack(missing)
-	if err != nil {
-		return "", err
-	}
-	create, err := NewBodyRequest("version.create", app, protocol.VersionCreateArgs{Tree: ctx.TreeID, Message: message}, "git-pack", pack)
-	if err != nil {
-		return "", err
-	}
-	created, err := DoBody(context.Background(), cfg, create, pack)
+	created, err := Do(context.Background(), cfg, create)
 	if err != nil {
 		return "", renderCommandError(err, created, jsonOut, out, errOut)
 	}
-	value, err = protocol.DecodeResult("version.create", created.Response.Result)
+	value, err := protocol.DecodeResult("version.create", created.Response.Result)
 	if err != nil {
 		return "", err
 	}

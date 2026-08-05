@@ -108,7 +108,7 @@ func runDeployment(root string, op records.OperationRequest, reason string) (rec
 	var payload records.OperationPayload
 	var retentionWarning error
 	err := records.WithAppLock(root, op.App, func() error {
-		versionID := op.Tree // OperationRequest predates deploy; Tree is its immutable target slot.
+		versionID := op.Target
 		rollbackParent := ""
 		if reason == "rollback" {
 			var err error

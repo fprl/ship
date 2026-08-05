@@ -103,7 +103,7 @@ func TestDeployCandidateFailureLeavesCurrentAndRemovesCandidateOnly(t *testing.T
 		t.Fatalf("candidate failure wrote Deployment: %v", err)
 	}
 	result, err := records.LoadOperationResult(root, op.ID)
-	if err != nil || result.Success || result.Stage != "candidate" || result.Error == nil || result.Error.Code != "candidate_failed" || result.Payload.VersionID != op.Tree {
+	if err != nil || result.Success || result.Stage != "candidate" || result.Error == nil || result.Error.Code != "candidate_failed" || result.Payload.VersionID != op.Target {
 		t.Fatalf("result = %#v, %v", result, err)
 	}
 }
@@ -374,7 +374,7 @@ func deployFixture(t *testing.T, withParent bool) (string, records.Version, reco
 	if err := records.CreateApp(root, records.App{Schema: 1, ID: "a_shop", Name: "shop", CreatedAt: now, Creator: "m_alice", Sponsor: "m_alice"}); err != nil {
 		t.Fatal(err)
 	}
-	v := records.Version{Schema: 1, ID: "v_2", App: "a_shop", CreatedAt: now, Actor: "m_alice", Sponsor: "m_alice", SourceTree: strings.Repeat("a", 40), ClientVersion: "test", ImageDigest: "sha256:" + strings.Repeat("b", 64), Processes: []records.Process{{Name: "web", CommandForm: "none", Port: 8080}}, Routes: []records.Route{{Name: "web", Host: "shop.box.example", Path: "/", Process: "web"}}, Vars: map[string]string{}}
+	v := records.Version{Schema: 1, ID: "v_2", App: "a_shop", CreatedAt: now, Actor: "m_alice", Sponsor: "m_alice", SourceCommit: strings.Repeat("a", 40), SourceRequest: strings.Repeat("a", 26), ClientVersion: "test", ImageDigest: "sha256:" + strings.Repeat("b", 64), Processes: []records.Process{{Name: "web", CommandForm: "none", Port: 8080}}, Routes: []records.Route{{Name: "web", Host: "shop.box.example", Path: "/", Process: "web"}}, Vars: map[string]string{}}
 	var err error
 	v.SpecDigest, err = records.VersionSpecDigest(v)
 	if err != nil {
@@ -392,7 +392,7 @@ func deployFixture(t *testing.T, withParent bool) (string, records.Version, reco
 			t.Fatal(err)
 		}
 	}
-	op := records.OperationRequest{Schema: 1, ID: "op_deploytest", Action: "deploy", App: "a_shop", Actor: "m_alice", Sponsor: "m_alice", CreatedAt: now, Tree: v.ID}
+	op := records.OperationRequest{Schema: 1, ID: "op_deploytest", Action: "deploy", App: "a_shop", Actor: "m_alice", Sponsor: "m_alice", CreatedAt: now, Target: v.ID}
 	if err := records.CreateOperationRequest(root, op); err != nil {
 		t.Fatal(err)
 	}
@@ -403,7 +403,7 @@ func rollbackOperation(t *testing.T, root string, base records.OperationRequest)
 	t.Helper()
 	base.ID = "op_rollbacktest"
 	base.Action = "rollback"
-	base.Tree = ""
+	base.Target = ""
 	if err := records.CreateOperationRequest(root, base); err != nil {
 		t.Fatal(err)
 	}

@@ -23,7 +23,11 @@ var (
 	versionIDPattern   = regexp.MustCompile(`^v_[1-9][0-9]*$`)
 	operationIDPattern = regexp.MustCompile(`^op_[a-z2-7]+$`)
 	digestPattern      = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*:[0-9a-fA-F]{32,}$`)
-	objectIDPattern    = regexp.MustCompile(`^[0-9a-fA-F]{40}$|^[0-9a-fA-F]{64}$`)
+	commitPattern      = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	// SourceRequestPattern keys an App's immutable upload ref and, prefixed by
+	// "op_", its operation. One shape serves both so a ref and its operation can
+	// never disagree about identity.
+	SourceRequestPattern = regexp.MustCompile(`^[a-z2-7]{20,64}$`)
 )
 
 type ProcessLimits struct {
@@ -63,7 +67,9 @@ type Version struct {
 	Actor         string             `json:"actor"`
 	Sponsor       string             `json:"sponsor"`
 	Message       string             `json:"message,omitempty"`
-	SourceTree    string             `json:"source_tree"`
+	SourceCommit  string             `json:"source_commit"`
+	SourceRequest string             `json:"source_request"`
+	SourceTree    string             `json:"-"`
 	ClientVersion string             `json:"client_version"`
 	ImageDigest   string             `json:"image_digest"`
 	Processes     []Process          `json:"processes"`
@@ -115,7 +121,8 @@ func validateVersion(v Version) error {
 	if _, err := validateID(v.Sponsor, "m_"); err != nil {
 		return fmt.Errorf("invalid sponsor: %w", err)
 	}
-	if !objectIDPattern.MatchString(v.SourceTree) || !digestPattern.MatchString(v.ImageDigest) || v.ClientVersion == "" {
+	if !commitPattern.MatchString(v.SourceCommit) || !SourceRequestPattern.MatchString(v.SourceRequest) ||
+		!digestPattern.MatchString(v.ImageDigest) || v.ClientVersion == "" {
 		return errors.New("invalid Version provenance or image digest")
 	}
 	if len(v.Processes) == 0 {
@@ -255,16 +262,20 @@ func nextNumericID(dir, prefix string, pattern *regexp.Regexp) (string, error) {
 }
 
 type OperationRequest struct {
-	Schema     int                `json:"schema"`
-	ID         string             `json:"id"`
-	Action     string             `json:"action"`
-	App        string             `json:"app"`
-	Actor      string             `json:"actor"`
-	Sponsor    string             `json:"sponsor"`
-	CreatedAt  protocol.Timestamp `json:"created_at"`
-	Tree       string             `json:"tree,omitempty"`
-	Message    string             `json:"message,omitempty"`
-	BodySHA256 string             `json:"body_sha256,omitempty"`
+	Schema    int                `json:"schema"`
+	ID        string             `json:"id"`
+	Action    string             `json:"action"`
+	App       string             `json:"app"`
+	Actor     string             `json:"actor"`
+	Sponsor   string             `json:"sponsor"`
+	CreatedAt protocol.Timestamp `json:"created_at"`
+	// Target names a deploy or rollback subject; Commit and SourceRequest name
+	// version.create's pushed source. They are never both meaningful.
+	Target        string `json:"target,omitempty"`
+	Commit        string `json:"commit,omitempty"`
+	SourceRequest string `json:"source_request,omitempty"`
+	Tree          string `json:"-"`
+	Message       string `json:"message,omitempty"`
 }
 
 type OperationPayload struct {

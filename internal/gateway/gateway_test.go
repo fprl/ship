@@ -3,10 +3,8 @@ package gateway
 import (
 	"bytes"
 	"crypto/ed25519"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -19,6 +17,7 @@ import (
 	"ship/internal/client"
 	"ship/internal/protocol"
 	"ship/internal/records"
+	"ship/internal/version"
 )
 
 func TestAppCreateInspectAndDuplicate(t *testing.T) {
@@ -59,7 +58,7 @@ func TestHistoryReadsExposeTypedProjectionsAndParentChains(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := 1; i <= 3; i++ {
-		v := records.Version{Schema: 1, ID: fmt.Sprintf("v_%d", i), App: "a_demo", CreatedAt: protocol.NewTimestamp(fixedTime().Add(time.Duration(i) * time.Second)), Actor: "m_bootstrap", Sponsor: "m_bootstrap", SourceTree: strings.Repeat("a", 40), ClientVersion: "test", ImageDigest: "sha256:" + strings.Repeat(fmt.Sprintf("%x", i), 64), Processes: []records.Process{{Name: "web", CommandForm: "none", Port: 8080}}, Routes: []records.Route{{Name: "default", Host: "demo.example", Path: "/", Process: "web"}}, Vars: map[string]string{}}
+		v := records.Version{Schema: 1, ID: fmt.Sprintf("v_%d", i), App: "a_demo", CreatedAt: protocol.NewTimestamp(fixedTime().Add(time.Duration(i) * time.Second)), Actor: "m_bootstrap", Sponsor: "m_bootstrap", SourceCommit: strings.Repeat("a", 40), SourceRequest: strings.Repeat("b", 20), ClientVersion: "test", ImageDigest: "sha256:" + strings.Repeat(fmt.Sprintf("%x", i), 64), Processes: []records.Process{{Name: "web", CommandForm: "none", Port: 8080}}, Routes: []records.Route{{Name: "default", Host: "demo.example", Path: "/", Process: "web"}}, Vars: map[string]string{}}
 		v.SpecDigest, _ = records.VersionSpecDigest(v)
 		if err := records.CreateVersion(root, v); err != nil {
 			t.Fatal(err)
@@ -192,82 +191,56 @@ func run(t *testing.T, identity string, data []byte) protocol.Response {
 	return resp
 }
 
-func TestSourceNegotiateBatchesAgainstBareStore(t *testing.T) {
-	root := t.TempDir()
-	t.Setenv("SHIP_STORAGE_ROOT", root)
-	if err := records.CreateMember(root, owner("m_bootstrap", "bootstrap")); err != nil {
-		t.Fatal(err)
-	}
-	store := filepath.Join(root, "source", "objects")
-	if err := os.MkdirAll(filepath.Dir(store), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := exec.Command("git", "init", "--bare", "--quiet", store).Run(); err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.Command("git", "--git-dir="+store, "hash-object", "-w", "--stdin")
-	cmd.Stdin = strings.NewReader("present")
-	present, err := cmd.Output()
-	if err != nil {
-		t.Fatal(err)
-	}
-	presentID := strings.TrimSpace(string(present))
-	missingID := strings.Repeat("a", 40)
-	resp := run(t, "m_bootstrap", request(t, "source.negotiate", "demo", protocol.SourceNegotiateArgs{Objects: []string{presentID, missingID, presentID}}))
-	value, _ := protocol.DecodeResult("source.negotiate", resp.Result)
-	if !resp.OK || len(value.(protocol.SourceNegotiateResult).Missing) != 1 || value.(protocol.SourceNegotiateResult).Missing[0] != missingID {
-		t.Fatalf("negotiate response = %#v", resp)
-	}
-	info, err := os.Stat(store)
-	if err != nil {
-		t.Fatalf("object store stat: %v", err)
-	}
-	if info.Mode().Perm() != 0700 {
-		t.Fatalf("object store mode = %v", info.Mode().Perm())
-	}
-}
-
-func TestVersionCreatePersistsRequestBeforeLaunchAndStagesExactBody(t *testing.T) {
-	root := t.TempDir()
-	t.Setenv("SHIP_STORAGE_ROOT", root)
-	if err := records.CreateMember(root, owner("m_bootstrap", "bootstrap")); err != nil {
-		t.Fatal(err)
-	}
-	if err := records.CreateApp(root, records.App{Schema: 1, ID: "a_demo", Name: "demo", CreatedAt: protocol.NewTimestamp(fixedTime()), Creator: "m_bootstrap", Sponsor: "m_bootstrap"}); err != nil {
-		t.Fatal(err)
-	}
-	body := []byte("pack bytes are staged exactly")
+func TestVersionCreateBindsUploadCommitAndIsIdempotent(t *testing.T) {
+	root, commit, sourceRequest := versionCreateFixture(t)
 	old := systemdRun
 	t.Cleanup(func() { systemdRun = old })
 	var launched string
 	systemdRun = func(args ...string) error {
-		if len(args) != 5 || !strings.HasPrefix(args[0], "--unit=ship-op-op_") || !strings.HasSuffix(args[0], ".service") || args[1] != "--property=KillMode=process" || args[2] != "/usr/local/bin/ship" || args[3] != "_operation-run" {
-			t.Fatalf("systemd-run args = %#v", args)
-		}
 		launched = args[4]
-		r, err := records.LoadOperationRequest(root, launched)
-		if err != nil || r.App != "a_demo" {
-			t.Fatalf("request was not persisted before launch: %#v, %v", r, err)
-		}
-		got, err := os.ReadFile(filepath.Join(root, "operations", launched, "staging.pack"))
-		if err != nil || !bytes.Equal(got, body) {
-			t.Fatalf("staging during launch = %q, err=%v", got, err)
+		op, err := records.LoadOperationRequest(root, launched)
+		if err != nil || op.Commit != commit || op.SourceRequest != sourceRequest {
+			t.Fatalf("operation at launch = %#v, err=%v", op, err)
 		}
 		return nil
 	}
-	resp := run(t, "m_bootstrap", bodyRequest(t, "version.create", "demo", protocol.VersionCreateArgs{Tree: strings.Repeat("b", 40)}, body))
-	value, _ := protocol.DecodeResult("version.create", resp.Result)
-	if !resp.OK || value.(protocol.VersionCreateResult).Operation != launched {
-		t.Fatalf("version.create response = %#v", resp)
+	args := protocol.VersionCreateArgs{Commit: commit, SourceRequest: sourceRequest, Message: "hello"}
+	first := run(t, "m_bootstrap", request(t, "version.create", "demo", args))
+	if !first.OK || launched != "op_"+sourceRequest {
+		t.Fatalf("first create = %#v, launched=%q", first, launched)
 	}
-	got, err := os.ReadFile(filepath.Join(root, "operations", launched, "staging.pack"))
-	if err != nil || !bytes.Equal(got, body) {
-		t.Fatalf("staging after launch = %q, err=%v", got, err)
+	second := run(t, "m_bootstrap", request(t, "version.create", "demo", args))
+	if !second.OK {
+		t.Fatalf("idempotent create = %#v", second)
+	}
+	aValue, _ := protocol.DecodeResult("version.create", first.Result)
+	bValue, _ := protocol.DecodeResult("version.create", second.Result)
+	a := aValue.(protocol.VersionCreateResult)
+	b := bValue.(protocol.VersionCreateResult)
+	if a.Operation != b.Operation || a.Operation != launched {
+		t.Fatalf("operation IDs = %q, %q, launched %q", a.Operation, b.Operation, launched)
 	}
 }
 
-func TestVersionCreateZeroBodyDoesNotCreateStagingFile(t *testing.T) {
+func TestVersionCreateRejectsUnknownAndMismatchedSource(t *testing.T) {
 	root := t.TempDir()
+	setupApp(t, root)
+	commit := strings.Repeat("a", 40)
+	unknown := run(t, "m_bootstrap", request(t, "version.create", "demo", protocol.VersionCreateArgs{Commit: commit, SourceRequest: strings.Repeat("b", 20)}))
+	if unknown.OK || unknown.Error.Code != protocol.CodeNotFound {
+		t.Fatalf("unknown source = %#v", unknown)
+	}
+	root, pushedCommit, sourceRequest := versionCreateFixture(t)
+	_ = pushedCommit
+	t.Setenv("SHIP_STORAGE_ROOT", root)
+	mismatch := run(t, "m_bootstrap", request(t, "version.create", "demo", protocol.VersionCreateArgs{Commit: strings.Repeat("c", 40), SourceRequest: sourceRequest}))
+	if mismatch.OK || mismatch.Error.Code != protocol.CodeProtocolViolation {
+		t.Fatalf("mismatched source = %#v", mismatch)
+	}
+}
+
+func setupApp(t *testing.T, root string) {
+	t.Helper()
 	t.Setenv("SHIP_STORAGE_ROOT", root)
 	if err := records.CreateMember(root, owner("m_bootstrap", "bootstrap")); err != nil {
 		t.Fatal(err)
@@ -275,20 +248,48 @@ func TestVersionCreateZeroBodyDoesNotCreateStagingFile(t *testing.T) {
 	if err := records.CreateApp(root, records.App{Schema: 1, ID: "a_demo", Name: "demo", CreatedAt: protocol.NewTimestamp(fixedTime()), Creator: "m_bootstrap", Sponsor: "m_bootstrap"}); err != nil {
 		t.Fatal(err)
 	}
-	old := systemdRun
-	t.Cleanup(func() { systemdRun = old })
-	var operation string
-	systemdRun = func(args ...string) error { operation = args[4]; return nil }
-	resp := run(t, "m_bootstrap", bodyRequest(t, "version.create", "demo", protocol.VersionCreateArgs{Tree: strings.Repeat("c", 40)}, nil))
-	if !resp.OK {
-		t.Fatalf("version.create response = %#v", resp)
+}
+
+func versionCreateFixture(t *testing.T) (root, commit, sourceRequest string) {
+	t.Helper()
+	root = t.TempDir()
+	setupApp(t, root)
+	repo, err := version.EnsureAppRepo(root, "a_demo")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if operation == "" {
-		t.Fatal("systemd runner was not called")
+	if err := os.Remove(filepath.Join(repo, "hooks", "pre-receive")); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(root, "operations", operation, "staging.pack")); !os.IsNotExist(err) {
-		t.Fatalf("zero body staging stat err = %v", err)
+	scratch := t.TempDir()
+	if err := exec.Command("git", "init", "--quiet", scratch).Run(); err != nil {
+		t.Fatal(err)
 	}
+	for _, args := range [][]string{{"-C", scratch, "config", "user.email", "test@example.invalid"}, {"-C", scratch, "config", "user.name", "Ship Test"}} {
+		if err := exec.Command("git", args...).Run(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(scratch, "app.toml"), []byte("app = \"demo\"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := exec.Command("git", "-C", scratch, "add", "app.toml").Run(); err != nil {
+		t.Fatal(err)
+	}
+	if err := exec.Command("git", "-C", scratch, "commit", "--quiet", "-m", "test").Run(); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command("git", "-C", scratch, "rev-parse", "HEAD").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	commit = strings.TrimSpace(string(out))
+	sourceRequest = strings.Repeat("q", 20)
+	ref := version.UploadRefPrefix + sourceRequest
+	if output, err := exec.Command("git", "-C", scratch, "push", repo, "HEAD:"+ref).CombinedOutput(); err != nil {
+		t.Fatalf("git push: %v: %s", err, output)
+	}
+	return root, commit, sourceRequest
 }
 
 func TestRollbackPersistsRequestBeforeLaunchingOperation(t *testing.T) {
@@ -322,19 +323,12 @@ func TestRollbackPersistsRequestBeforeLaunchingOperation(t *testing.T) {
 }
 
 func TestOperationInspectActiveTerminalAndUnknown(t *testing.T) {
-	root := t.TempDir()
-	t.Setenv("SHIP_STORAGE_ROOT", root)
-	if err := records.CreateMember(root, owner("m_bootstrap", "bootstrap")); err != nil {
-		t.Fatal(err)
-	}
-	if err := records.CreateApp(root, records.App{Schema: 1, ID: "a_demo", Name: "demo", CreatedAt: protocol.NewTimestamp(fixedTime()), Creator: "m_bootstrap", Sponsor: "m_bootstrap"}); err != nil {
-		t.Fatal(err)
-	}
+	root, commit, sourceRequest := versionCreateFixture(t)
 	old := systemdRun
 	t.Cleanup(func() { systemdRun = old })
 	var operation string
 	systemdRun = func(args ...string) error { operation = args[4]; return nil }
-	active := run(t, "m_bootstrap", bodyRequest(t, "version.create", "demo", protocol.VersionCreateArgs{Tree: strings.Repeat("d", 40)}, nil))
+	active := run(t, "m_bootstrap", request(t, "version.create", "demo", protocol.VersionCreateArgs{Commit: commit, SourceRequest: sourceRequest}))
 	if !active.OK {
 		t.Fatalf("create response = %#v", active)
 	}
@@ -358,25 +352,6 @@ func TestOperationInspectActiveTerminalAndUnknown(t *testing.T) {
 	if unknown.OK || unknown.Error.Code != protocol.CodeNotFound {
 		t.Fatalf("unknown inspect = %#v", unknown)
 	}
-}
-
-func bodyRequest(t *testing.T, action, app string, args any, body []byte) []byte {
-	t.Helper()
-	req, err := client.NewRequest(action, app, args)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if action == "version.create" {
-		req.BodyKind = "git-pack"
-	}
-	req.BodyBytes = int64(len(body))
-	digest := sha256.Sum256(body)
-	req.BodySHA256 = hex.EncodeToString(digest[:])
-	header, err := json.Marshal(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return append(append(header, '\n'), body...)
 }
 
 func sshBlob(typ string, key []byte) []byte {

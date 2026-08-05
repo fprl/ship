@@ -17,6 +17,7 @@ import (
 	"ship/internal/protocol"
 	"ship/internal/records"
 	shipruntime "ship/internal/runtime"
+	"ship/internal/version"
 )
 
 func TestEnforceRetentionKeepsCurrentAndWarmParentAndRemovesOlderExecution(t *testing.T) {
@@ -81,6 +82,10 @@ func TestEnforceRetentionPrunesOldVersionsWithoutRemovingImages(t *testing.T) {
 	old := saveWorkflowHooks()
 	t.Cleanup(func() { restoreWorkflowHooks(old) })
 	FindManaged = func(string) ([]shipruntime.ManagedContainer, error) { return nil, nil }
+	oldDelete, oldMaintain := deleteUploadRef, maintainAppRepo
+	t.Cleanup(func() { deleteUploadRef, maintainAppRepo = oldDelete, oldMaintain })
+	deleteUploadRef = func(string, string) error { return nil }
+	maintainAppRepo = func(string) error { return nil }
 
 	if err := EnforceRetention(root, records.App{ID: "a_shop"}, manifest.BoxConfig{RetentionVersions: 3, RetentionParentsFor: time.Hour}, d5); err != nil {
 		t.Fatal(err)
@@ -102,6 +107,40 @@ func TestEnforceRetentionPrunesOldVersionsWithoutRemovingImages(t *testing.T) {
 	}
 	if len(podmanCalls) != 0 {
 		t.Fatalf("retention invoked Podman unexpectedly: %v", podmanCalls)
+	}
+}
+
+func TestEnforceRetentionReapsPrunedUploadRefsAndMaintainsOnce(t *testing.T) {
+	root, _, _ := deployFixture(t, false)
+	v1 := testVersion(t, root, "v_1", "sha256:"+strings.Repeat("1", 64))
+	v3 := testVersion(t, root, "v_3", "sha256:"+strings.Repeat("3", 64))
+	current := testDeployment(t, root, "d_2", "v_2", "", time.Now().UTC())
+	_ = v3
+
+	old := saveWorkflowHooks()
+	t.Cleanup(func() { restoreWorkflowHooks(old) })
+	FindManaged = func(string) ([]shipruntime.ManagedContainer, error) { return nil, nil }
+	deleted := []string{}
+	maintained := 0
+	oldDelete, oldMaintain := deleteUploadRef, maintainAppRepo
+	t.Cleanup(func() { deleteUploadRef, maintainAppRepo = oldDelete, oldMaintain })
+	deleteUploadRef = func(repo, request string) error {
+		deleted = append(deleted, repo+":"+request)
+		return nil
+	}
+	maintainAppRepo = func(repo string) error {
+		maintained++
+		return nil
+	}
+
+	if err := EnforceRetention(root, records.App{ID: "a_shop"}, manifest.BoxConfig{RetentionVersions: 1}, current); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(deleted, []string{version.AppRepo(root, "a_shop") + ":" + v1.SourceRequest}) {
+		t.Fatalf("deleted upload refs = %#v", deleted)
+	}
+	if maintained != 1 {
+		t.Fatalf("repository maintenance count = %d, want 1", maintained)
 	}
 }
 
@@ -480,7 +519,7 @@ func testVersion(t *testing.T, root, id, digest string) records.Version {
 
 func testVersionWithDigest(t *testing.T, root, id, digest string) records.Version {
 	t.Helper()
-	v := records.Version{Schema: 1, ID: id, App: "a_shop", CreatedAt: protocol.NewTimestamp(time.Now().UTC()), Actor: "m_alice", Sponsor: "m_alice", SourceTree: strings.Repeat("a", 40), ClientVersion: "test", ImageDigest: digest, Processes: []records.Process{{Name: "web", CommandForm: "none", Port: 8080}}, Routes: []records.Route{{Name: "web", Host: "shop.box.example", Path: "/", Process: "web"}}, Vars: map[string]string{}}
+	v := records.Version{Schema: 1, ID: id, App: "a_shop", CreatedAt: protocol.NewTimestamp(time.Now().UTC()), Actor: "m_alice", Sponsor: "m_alice", SourceCommit: strings.Repeat("a", 40), SourceRequest: strings.Repeat("a", 26), ClientVersion: "test", ImageDigest: digest, Processes: []records.Process{{Name: "web", CommandForm: "none", Port: 8080}}, Routes: []records.Route{{Name: "web", Host: "shop.box.example", Path: "/", Process: "web"}}, Vars: map[string]string{}}
 	var err error
 	v.SpecDigest, err = records.VersionSpecDigest(v)
 	if err != nil {

@@ -100,31 +100,15 @@ func execute(root, operationID string, req records.OperationRequest) (operationP
 	if req.Action != "version.create" {
 		return operationPayload{}, &stageError{stage: "unpack", err: errors.New("unsupported operation action")}
 	}
-	store, err := ensureObjectStore(root)
-	if err != nil {
-		return operationPayload{}, &stageError{stage: "unpack", err: err}
+	// The source is already in the App's repository: the client pushed it and
+	// the gateway bound this operation to that exact commit before the unit
+	// launched. receive-pack streamed, quarantined and fsck'd those objects.
+	store := AppRepo(root, req.App)
+	if _, err := os.Stat(store); err != nil {
+		return operationPayload{}, &stageError{stage: "unpack", err: fmt.Errorf("App source repository is unavailable: %w", err)}
 	}
-	opDir := filepath.Join(root, "operations", operationID)
-	staging := filepath.Join(opDir, "staging.pack")
-	defer os.Remove(staging)
-	if _, err := os.Stat(staging); err == nil {
-		pack, err := os.Open(staging)
-		if err != nil {
-			return operationPayload{}, &stageError{stage: "unpack", err: err}
-		}
-		_, unpackErr := GitRun(context.Background(), store, nil, pack, "index-pack", "--stdin", "--fix-thin", "--keep=ship-"+operationID)
-		closeErr := pack.Close()
-		if unpackErr != nil {
-			return operationPayload{}, &stageError{stage: "unpack", err: unpackErr}
-		}
-		if closeErr != nil {
-			return operationPayload{}, &stageError{stage: "unpack", err: closeErr}
-		}
-	} else if !os.IsNotExist(err) {
-		return operationPayload{}, &stageError{stage: "unpack", err: err}
-	}
-	if _, err := GitRun(context.Background(), store, nil, nil, "rev-list", "--objects", "--missing=error", req.Tree); err != nil {
-		return operationPayload{}, &stageError{stage: "unpack", err: err}
+	if _, err := GitRun(context.Background(), store, nil, nil, "cat-file", "-e", req.Commit+"^{commit}"); err != nil {
+		return operationPayload{}, &stageError{stage: "unpack", err: fmt.Errorf("pushed commit is unavailable: %w", err)}
 	}
 
 	builds := filepath.Join(root, "source", "builds")
@@ -136,7 +120,7 @@ func execute(root, operationID string, req records.OperationRequest) (operationP
 	indexPath := filepath.Join(builds, "."+operationID+".index")
 	defer os.Remove(indexPath)
 	indexEnv := []string{"GIT_INDEX_FILE=" + indexPath}
-	if _, err := GitRun(context.Background(), store, indexEnv, nil, "read-tree", req.Tree); err != nil {
+	if _, err := GitRun(context.Background(), store, indexEnv, nil, "read-tree", req.Commit); err != nil {
 		return operationPayload{}, &stageError{stage: "checkout", err: err}
 	}
 	if _, err := GitRun(context.Background(), store, indexEnv, nil, "--work-tree="+buildDir, "checkout-index", "--all"); err != nil {
@@ -268,7 +252,8 @@ func execute(root, operationID string, req records.OperationRequest) (operationP
 		v := records.Version{
 			Schema: 1, ID: versionID, App: req.App, CreatedAt: protocol.NewTimestamp(time.Now().UTC()),
 			Actor: req.Actor, Sponsor: req.Sponsor, Message: req.Message,
-			SourceTree: req.Tree, ClientVersion: clientVersion, ImageDigest: imageDigest,
+			SourceCommit: req.Commit, SourceRequest: req.SourceRequest,
+			ClientVersion: clientVersion, ImageDigest: imageDigest,
 			Processes: processes, Routes: routes,
 			Vars: cloneVars(m.Vars),
 		}
@@ -323,23 +308,10 @@ func boxConfigPath() string {
 	return defaultBoxConfig
 }
 
-func ensureObjectStore(root string) (string, error) {
-	if err := os.MkdirAll(filepath.Join(root, "source"), 0700); err != nil {
-		return "", err
-	}
-	store := filepath.Join(root, "source", "objects")
-	if info, err := os.Stat(store); err == nil {
-		if !info.IsDir() {
-			return "", errors.New("source object store is not a directory")
-		}
-		return store, nil
-	} else if !os.IsNotExist(err) {
-		return "", err
-	}
-	if err := exec.Command("git", "init", "--bare", "--quiet", store).Run(); err != nil {
-		return "", err
-	}
-	return store, nil
+// AppRepo is the App's bare source repository. The gateway creates it, with the
+// durability and policy configuration SPEC §19 requires, before any push.
+func AppRepo(root, appID string) string {
+	return filepath.Join(root, "source", "repos", appID+".git")
 }
 
 func defaultGitRun(ctx context.Context, gitDir string, env []string, stdin io.Reader, args ...string) ([]byte, error) {

@@ -15,7 +15,7 @@ import (
 )
 
 func testVersion() Version {
-	v := Version{Schema: 1, ID: "v_1", App: "a_shop", CreatedAt: protocol.NewTimestamp(testTime()), Actor: "m_alice", Sponsor: "m_alice", SourceTree: "0123456789012345678901234567890123456789", ClientVersion: "ship/test", ImageDigest: "sha256:" + hex.EncodeToString(make([]byte, 32)), Processes: []Process{{Name: "web", CommandForm: "shell", Shell: "./start", Port: 8080}}, Routes: []Route{{Name: "default", Host: "shop.example.com", Path: "/", Process: "web"}}, Vars: map[string]string{"B": "2", "A": "1"}}
+	v := Version{Schema: 1, ID: "v_1", App: "a_shop", CreatedAt: protocol.NewTimestamp(testTime()), Actor: "m_alice", Sponsor: "m_alice", SourceCommit: "0123456789012345678901234567890123456789", SourceRequest: strings.Repeat("a", 26), ClientVersion: "ship/test", ImageDigest: "sha256:" + hex.EncodeToString(make([]byte, 32)), Processes: []Process{{Name: "web", CommandForm: "shell", Shell: "./start", Port: 8080}}, Routes: []Route{{Name: "default", Host: "shop.example.com", Path: "/", Process: "web"}}, Vars: map[string]string{"B": "2", "A": "1"}}
 	v.SpecDigest, _ = VersionSpecDigest(v)
 	return v
 }
@@ -232,6 +232,24 @@ func TestVersionValidationRejectsRouteWithoutProcess(t *testing.T) {
 	}
 }
 
+func TestVersionValidationRejectsInvalidSourceProvenance(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(*Version)
+	}{
+		{"uppercase commit", func(v *Version) { v.SourceCommit = strings.Repeat("A", 40) }},
+		{"bad source request", func(v *Version) { v.SourceRequest = "not-a-request" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := testVersion()
+			tc.edit(&v)
+			if err := validateVersion(v); err == nil {
+				t.Fatal("accepted invalid source provenance")
+			}
+		})
+	}
+}
+
 func TestVersionValidationRejectsIndistinguishableRoutes(t *testing.T) {
 	v := testVersion()
 	v.Routes = append(v.Routes, Route{Name: "api", Host: "shop.example.com", Path: "/", Process: "web"})
@@ -323,7 +341,7 @@ func TestOperationRoundTripIDAndImmutability(t *testing.T) {
 	if len(id) < 8 || !operationIDPattern.MatchString(id) {
 		t.Fatalf("operation ID = %q", id)
 	}
-	r := OperationRequest{Schema: 1, ID: id, Action: "version.create", App: "a_shop", Actor: "m_alice", Sponsor: "m_alice", CreatedAt: protocol.NewTimestamp(testTime()), Tree: "0123456789012345678901234567890123456789"}
+	r := OperationRequest{Schema: 1, ID: id, Action: "version.create", App: "a_shop", Actor: "m_alice", Sponsor: "m_alice", CreatedAt: protocol.NewTimestamp(testTime()), Commit: "0123456789012345678901234567890123456789", SourceRequest: strings.Repeat("a", 26)}
 	if err := CreateOperationRequest(root, r); err != nil {
 		t.Fatal(err)
 	}

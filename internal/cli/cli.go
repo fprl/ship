@@ -85,7 +85,28 @@ func Execute(args []string, in io.Reader, out, errOut io.Writer) error {
 		if len(args) != 2 || args[1] == "" {
 			return fmt.Errorf("usage: ship _gateway <identity-id>")
 		}
-		return gateway.Run(args[1], in, out)
+		// The forced command serves either the gateway protocol or one allowed
+		// Git verb, decided by SSH_ORIGINAL_COMMAND. Refusals already explained
+		// themselves on stderr.
+		if err := gateway.RunForcedCommand(args[1], in, out, errOut); err != nil {
+			if gateway.IsUnsupportedVerb(err) {
+				return &silentError{code: 4}
+			}
+			return err
+		}
+		return nil
+	}
+	if len(args) > 0 && args[0] == "_pre-receive" {
+		if len(args) != 1 {
+			return fmt.Errorf("usage: ship _pre-receive")
+		}
+		if err := gateway.RunPreReceive(in, errOut); err != nil {
+			if gateway.IsRefPolicyViolation(err) {
+				return &silentError{code: 1}
+			}
+			return err
+		}
+		return nil
 	}
 	if len(args) > 0 && args[0] == "_bootstrap" {
 		if len(args) != 2 || args[1] == "" {
@@ -261,14 +282,14 @@ func renderVersionList(w io.Writer, result protocol.VersionListResult) error {
 	t := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(t, "ID\tCREATED AT\tACTOR\tMESSAGE\tIMAGE DIGEST\tSOURCE TREE")
 	for _, v := range result.Versions {
-		fmt.Fprintf(t, "%s\t%s\t%s\t%s\t%s\t%s\n", v.ID, v.CreatedAt.Format(time.RFC3339Nano), v.Actor, v.Message, v.ImageDigest, v.SourceTree)
+		fmt.Fprintf(t, "%s\t%s\t%s\t%s\t%s\t%s\n", v.ID, v.CreatedAt.Format(time.RFC3339Nano), v.Actor, v.Message, v.ImageDigest, v.SourceCommit)
 	}
 	return t.Flush()
 }
 
 func renderVersionInspect(w io.Writer, result protocol.VersionInspectResult) error {
 	v := result.Version
-	if _, err := fmt.Fprintf(w, "id: %s\napp: %s\ncreated_at: %s\nactor: %s\nsponsor: %s\nmessage: %s\nsource_tree: %s\nclient_version: %s\nimage_digest: %s\nspec_digest: %s\n", v.ID, v.App, v.CreatedAt.Format(time.RFC3339Nano), v.Actor, v.Sponsor, v.Message, v.SourceTree, v.ClientVersion, v.ImageDigest, v.SpecDigest); err != nil {
+	if _, err := fmt.Fprintf(w, "id: %s\napp: %s\ncreated_at: %s\nactor: %s\nsponsor: %s\nmessage: %s\nsource_commit: %s\nclient_version: %s\nimage_digest: %s\nspec_digest: %s\n", v.ID, v.App, v.CreatedAt.Format(time.RFC3339Nano), v.Actor, v.Sponsor, v.Message, v.SourceCommit, v.ClientVersion, v.ImageDigest, v.SpecDigest); err != nil {
 		return err
 	}
 	for _, process := range v.Processes {
@@ -337,8 +358,19 @@ func renderAppInspect(w io.Writer, result protocol.AppInspectResult) error {
 
 func Main() int { return run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr) }
 
+// silentError carries an exit code for paths that have already explained
+// themselves on stderr, such as a denied Git verb or a rejected ref update
+// (git relays the hook's own message to the client).
+type silentError struct{ code int }
+
+func (e *silentError) Error() string { return "" }
+
 func run(args []string, in io.Reader, out, errOut io.Writer) int {
 	if err := Execute(args, in, out, errOut); err != nil {
+		var silent *silentError
+		if errors.As(err, &silent) {
+			return silent.code
+		}
 		var rendered *client.AlreadyRenderedError
 		if errors.As(err, &rendered) {
 			return 1

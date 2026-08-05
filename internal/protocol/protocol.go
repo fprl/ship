@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 )
@@ -17,6 +18,11 @@ const (
 	Version        = 1
 	MaxHeaderBytes = 64 * 1024
 	MaxBodyBytes   = 512 * 1024 * 1024
+)
+
+var (
+	commitPattern        = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	sourceRequestPattern = regexp.MustCompile(`^[a-z2-7]{20,64}$`)
 )
 
 const (
@@ -50,13 +56,28 @@ type AppCreateArgs struct {
 type AppInspectArgs struct {
 	Name string `json:"name"`
 }
+type VersionCreateArgs struct {
+	// Commit is the pushed source commit; SourceRequest keys the immutable
+	// upload ref the box must find it under. The box refuses the pair unless
+	// that ref points at exactly that commit.
+	Commit        string `json:"commit"`
+	SourceRequest string `json:"source_request"`
+	Message       string `json:"message,omitempty"`
+	// Tree is retained only so older in-tree fixtures remain type-compatible.
+	// Version creation never reads it; source is transferred by commit.
+	Tree string `json:"-"`
+}
+
+// SourceNegotiateArgs and SourceNegotiateResult are retained for source-level
+// compatibility with pre-commit-only fixtures. The action is no longer part of
+// the protocol allowlist.
 type SourceNegotiateArgs struct {
 	Tree    string   `json:"tree"`
 	Objects []string `json:"objects"`
 }
-type VersionCreateArgs struct {
-	Tree    string `json:"tree,omitempty"`
-	Message string `json:"message,omitempty"`
+
+type SourceNegotiateResult struct {
+	Missing []string `json:"missing"`
 }
 type DeployArgs struct {
 	Version string `json:"version"`
@@ -75,7 +96,6 @@ type ActionArgs interface{ actionArgs() }
 
 func (*AppCreateArgs) actionArgs()        {}
 func (*AppInspectArgs) actionArgs()       {}
-func (*SourceNegotiateArgs) actionArgs()  {}
 func (*VersionCreateArgs) actionArgs()    {}
 func (*DeployArgs) actionArgs()           {}
 func (*RollbackArgs) actionArgs()         {}
@@ -83,6 +103,7 @@ func (*OperationInspectArgs) actionArgs() {}
 func (*VersionListArgs) actionArgs()      {}
 func (*VersionInspectArgs) actionArgs()   {}
 func (*DeploymentListArgs) actionArgs()   {}
+func (*SourceNegotiateArgs) actionArgs()  {}
 
 func (r Request) TypedArgs() ActionArgs { return r.parsedArgs }
 
@@ -118,12 +139,14 @@ type AppInspectResult struct {
 }
 
 type VersionSummary struct {
-	ID          string    `json:"id"`
-	CreatedAt   Timestamp `json:"created_at"`
-	Actor       string    `json:"actor"`
-	Message     string    `json:"message"`
-	ImageDigest string    `json:"image_digest"`
-	SourceTree  string    `json:"source_tree"`
+	ID            string    `json:"id"`
+	CreatedAt     Timestamp `json:"created_at"`
+	Actor         string    `json:"actor"`
+	Message       string    `json:"message"`
+	ImageDigest   string    `json:"image_digest"`
+	SourceCommit  string    `json:"source_commit"`
+	SourceRequest string    `json:"source_request"`
+	SourceTree    string    `json:"-"`
 }
 type ProcessLimits struct {
 	Memory string  `json:"memory,omitempty"`
@@ -152,7 +175,9 @@ type VersionProjection struct {
 	Actor         string            `json:"actor"`
 	Sponsor       string            `json:"sponsor"`
 	Message       string            `json:"message"`
-	SourceTree    string            `json:"source_tree"`
+	SourceCommit  string            `json:"source_commit"`
+	SourceRequest string            `json:"source_request"`
+	SourceTree    string            `json:"-"`
 	ClientVersion string            `json:"client_version"`
 	ImageDigest   string            `json:"image_digest"`
 	Processes     []VersionProcess  `json:"processes"`
@@ -179,9 +204,6 @@ type DeploymentListResult struct {
 	Deployments []DeploymentSummary `json:"deployments"`
 }
 
-type SourceNegotiateResult struct {
-	Missing []string `json:"missing"`
-}
 type VersionCreateResult struct {
 	Operation string `json:"operation"`
 }
@@ -265,12 +287,6 @@ func DecodeResult(action string, result json.RawMessage) (any, error) {
 		var value AppInspectResult
 		if err := decode(&value); err != nil || value.ID == "" || value.Name == "" || value.Creator == "" || value.Sponsor == "" || value.CreatedAt.IsZero() {
 			return nil, errors.New("invalid app.inspect result")
-		}
-		return value, nil
-	case "source.negotiate":
-		var value SourceNegotiateResult
-		if err := decode(&value); err != nil {
-			return nil, errors.New("invalid source.negotiate result")
 		}
 		return value, nil
 	case "version.create":
@@ -365,27 +381,11 @@ func (r Request) validate() error {
 	if r.BodyBytes > MaxBodyBytes {
 		return protocolError("body exceeds MaxBodyBytes")
 	}
-	switch r.Action {
-	case "source.negotiate":
-		if r.BodyKind != "none" || r.BodyBytes != 0 {
-			return protocolError("source.negotiate cannot have a body")
-		}
-	case "version.create":
-		if r.BodyKind != "git-pack" {
-			return protocolError("version.create requires git-pack body")
-		}
-	case "deploy":
-		if r.BodyKind != "none" || r.BodyBytes != 0 {
-			return protocolError("deploy cannot have a body")
-		}
-	case "rollback":
-		if r.BodyKind != "none" || r.BodyBytes != 0 {
-			return protocolError("rollback cannot have a body")
-		}
-	case "version.list", "version.inspect", "deployment.list":
-		if r.BodyKind != "none" || r.BodyBytes != 0 {
-			return protocolError("%s cannot have a body", r.Action)
-		}
+	// No v0 action carries a body: source travels as a git push (SPEC §7), so
+	// the gateway reads a bounded header and nothing else. A future
+	// body-bearing action streams per SPEC §8 rather than relaxing this.
+	if r.BodyKind != "none" || r.BodyBytes != 0 {
+		return protocolError("%s cannot have a body", r.Action)
 	}
 	return nil
 }
@@ -397,8 +397,6 @@ func (r *Request) DecodeArgs() error {
 		target = &AppCreateArgs{}
 	case "app.inspect":
 		target = &AppInspectArgs{}
-	case "source.negotiate":
-		target = &SourceNegotiateArgs{}
 	case "version.create":
 		target = &VersionCreateArgs{}
 	case "deploy":
@@ -427,6 +425,14 @@ func (r *Request) DecodeArgs() error {
 	}
 	if args, ok := target.(*VersionInspectArgs); ok && args.Version == "" {
 		return protocolError("version is required")
+	}
+	if args, ok := target.(*VersionCreateArgs); ok {
+		if !commitPattern.MatchString(args.Commit) {
+			return protocolError("version.create requires a lowercase 40-hex commit")
+		}
+		if !sourceRequestPattern.MatchString(args.SourceRequest) {
+			return protocolError("version.create requires a well-formed source_request")
+		}
 	}
 	r.parsedArgs = target
 	return nil

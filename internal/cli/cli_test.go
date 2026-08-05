@@ -21,8 +21,6 @@ func TestVersionCreateFailureRendering(t *testing.T) {
 		code string
 		json bool
 	}{
-		{name: "negotiate human", mode: "negotiate", code: "source_rejected"},
-		{name: "negotiate json", mode: "negotiate", code: "source_rejected", json: true},
 		{name: "create human", mode: "create", code: "version_rejected"},
 		{name: "create json", mode: "create", code: "version_rejected", json: true},
 		{name: "poll human", mode: "poll", code: "build_failed"},
@@ -47,6 +45,7 @@ func TestVersionCreateFailureRendering(t *testing.T) {
 			t.Setenv("SHIP_TARGET", "root@example")
 			t.Setenv("SHIP_KNOWN_HOSTS", "known_hosts")
 			t.Setenv("SHIP_IDENTITY", "identity")
+			setupReceiveRepo(t)
 
 			var out, errOut bytes.Buffer
 			args := []string{"version", "create"}
@@ -86,20 +85,42 @@ func fakeVersionRepo(t *testing.T) string {
 	if err := os.WriteFile(filepath.Join(repo, "app.toml"), []byte("app = \"slice\"\nbox = \"box.example.com\"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	cmd := exec.Command("git", "add", ".")
+	cmd.Dir = repo
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git add: %v: %s", err, output)
+	}
+	cmd = exec.Command("git", "commit", "-qm", "initial")
+	cmd.Dir = repo
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git commit: %v: %s", err, output)
+	}
 	return repo
+}
+
+func setupReceiveRepo(t *testing.T) {
+	t.Helper()
+	bare := filepath.Join(t.TempDir(), "box.git")
+	cmd := exec.Command("git", "init", "--bare", "-q", bare)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git init --bare: %v: %s", err, output)
+	}
+	t.Setenv("SHIP_TEST_RECEIVE_REPO", bare)
 }
 
 func fakeVersionFailureSSH(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "ssh")
 	script := `#!/bin/sh
+for arg in "$@"; do
+  case "$arg" in
+    git-receive-pack*) exec git receive-pack "$SHIP_TEST_RECEIVE_REPO" ;;
+  esac
+done
 read header
 cat >/dev/null
 case "$SHIP_FAKE_FAILURE:$header" in
-  negotiate:*source.negotiate*) printf '%s\n' '{"protocol":1,"request_id":"r","ok":false,"error":{"code":"source_rejected","message":"source was rejected","details":{"action":"source.negotiate"}}}' ;;
-  create:*source.negotiate*) printf '%s\n' '{"protocol":1,"request_id":"r","ok":true,"result":{"missing":[]}}' ;;
   create:*version.create*) printf '%s\n' '{"protocol":1,"request_id":"r","ok":false,"error":{"code":"version_rejected","message":"version was rejected","details":{"action":"version.create"}}}' ;;
-  poll:*source.negotiate*) printf '%s\n' '{"protocol":1,"request_id":"r","ok":true,"result":{"missing":[]}}' ;;
   poll:*version.create*) printf '%s\n' '{"protocol":1,"request_id":"r","ok":true,"result":{"operation":"op_test"}}' ;;
   poll:*operation.inspect*) printf '%s\n' '{"protocol":1,"request_id":"r","ok":true,"result":{"operation":"op_test","action":"version.create","stage":"publish","success":false,"error":{"code":"build_failed","message":"image build failed"}}}' ;;
 esac

@@ -5,28 +5,22 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 )
 
-func validRequest(body string) []byte {
-	h := sha256.Sum256([]byte(body))
-	return []byte(`{"protocol":1,"request_id":"r1","action":"app.create","app":"demo","args":{"name":"demo"},"body_kind":"none","body_bytes":` +
-		itoa(len(body)) + `,"body_sha256":"` + hex.EncodeToString(h[:]) + `","client_version":"test"}` + "\n" + body)
-}
-
-func itoa(n int) string {
-	return strconv.Itoa(n)
+func validRequest() []byte {
+	h := sha256.Sum256(nil)
+	return []byte(`{"protocol":1,"request_id":"r1","action":"app.create","app":"demo","args":{"name":"demo"},"body_kind":"none","body_bytes":0,"body_sha256":"` + hex.EncodeToString(h[:]) + `","client_version":"test"}` + "\n")
 }
 
 func TestRequestRoundTrip(t *testing.T) {
-	req, body, err := DecodeRequest(validRequest("payload"))
+	req, body, err := DecodeRequest(validRequest())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if req.Action != "app.create" || string(body) != "payload" {
+	if req.Action != "app.create" || len(body) != 0 {
 		t.Fatalf("decoded request = %#v, %q", req, body)
 	}
 	args, ok := req.TypedArgs().(*AppCreateArgs)
@@ -36,21 +30,19 @@ func TestRequestRoundTrip(t *testing.T) {
 }
 
 func TestRequestRejectsUnknownField(t *testing.T) {
-	data := bytes.Replace(validRequest(""), []byte(`"client_version":"test"`), []byte(`"client_version":"test","extra":1`), 1)
+	data := bytes.Replace(validRequest(), []byte(`"client_version":"test"`), []byte(`"client_version":"test","extra":1`), 1)
 	assertCode(t, data, CodeProtocolViolation)
 }
 
 func TestRequestRejectsTrailingHeaderJSON(t *testing.T) {
-	data := bytes.Replace(validRequest(""), []byte("}\n"), []byte("} {}\n"), 1)
+	data := bytes.Replace(validRequest(), []byte("}\n"), []byte("} {}\n"), 1)
 	assertCode(t, data, CodeProtocolViolation)
 }
 
-func TestRequestRejectsBodyLengthAndDigestMismatch(t *testing.T) {
-	data := validRequest("payload")
-	data = bytes.Replace(data, []byte(`"body_bytes":7`), []byte(`"body_bytes":6`), 1)
+func TestRequestRejectsAnyBody(t *testing.T) {
+	data := bytes.Replace(validRequest(), []byte(`"body_kind":"none"`), []byte(`"body_kind":"git-pack"`), 1)
 	assertCode(t, data, CodeProtocolViolation)
-	data = validRequest("payload")
-	data = bytes.Replace(data, []byte("payload"), []byte("changed"), 1)
+	data = bytes.Replace(validRequest(), []byte(`"body_bytes":0`), []byte(`"body_bytes":1`), 1)
 	assertCode(t, data, CodeProtocolViolation)
 }
 
@@ -71,25 +63,16 @@ func TestErrorEnvelopeJSONShape(t *testing.T) {
 	}
 }
 
-func TestTypedIncrementThreeArgsAndResults(t *testing.T) {
+func TestVersionCreateArgsAndResults(t *testing.T) {
 	h := sha256.Sum256(nil)
-	data := []byte(`{"protocol":1,"request_id":"r1","action":"source.negotiate","app":"demo","args":{"tree":"` + strings.Repeat("a", 40) + `","objects":["` + strings.Repeat("b", 40) + `"]},"body_kind":"none","body_bytes":0,"body_sha256":"` + hex.EncodeToString(h[:]) + `","client_version":"test"}` + "\n")
+	commit := strings.Repeat("a", 40)
+	sourceRequest := strings.Repeat("b", 20)
+	data := []byte(`{"protocol":1,"request_id":"r1","action":"version.create","app":"demo","args":{"commit":"` + commit + `","source_request":"` + sourceRequest + `","message":"hello"},"body_kind":"none","body_bytes":0,"body_sha256":"` + hex.EncodeToString(h[:]) + `","client_version":"test"}` + "\n")
 	req, _, err := DecodeRequest(data)
 	if err != nil {
 		t.Fatal(err)
 	}
-	args, ok := req.TypedArgs().(*SourceNegotiateArgs)
-	if !ok || len(args.Objects) != 1 {
-		t.Fatalf("args = %#v", req.TypedArgs())
-	}
-	data = bytes.Replace(data, []byte("source.negotiate"), []byte("version.create"), 1)
-	data = bytes.Replace(data, []byte(`"body_kind":"none"`), []byte(`"body_kind":"git-pack"`), 1)
-	data = bytes.Replace(data, []byte(`"objects":["`+strings.Repeat("b", 40)+`"]`), []byte(`"message":"hello"`), 1)
-	req, _, err = DecodeRequest(data)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if args, ok := req.TypedArgs().(*VersionCreateArgs); !ok || args.Message != "hello" {
+	if args, ok := req.TypedArgs().(*VersionCreateArgs); !ok || args.Commit != commit || args.SourceRequest != sourceRequest || args.Message != "hello" {
 		t.Fatalf("version args = %#v", req.TypedArgs())
 	}
 	if _, err := DecodeResult("version.create", json.RawMessage(`{"operation":"op_x"}`)); err != nil {
@@ -101,13 +84,19 @@ func TestTypedIncrementThreeArgsAndResults(t *testing.T) {
 }
 
 func TestTypedArgsRejectUnknownFieldAndBodyBound(t *testing.T) {
-	data := validRequest("")
-	data = bytes.Replace(data, []byte(`"action":"app.create"`), []byte(`"action":"source.negotiate"`), 1)
-	data = bytes.Replace(data, []byte(`"args":{"name":"demo"}`), []byte(`"args":{"tree":"x","objects":[],"extra":1}`), 1)
+	data := validRequest()
+	data = bytes.Replace(data, []byte(`"action":"app.create"`), []byte(`"action":"version.create"`), 1)
+	data = bytes.Replace(data, []byte(`"args":{"name":"demo"}`), []byte(`"args":{"commit":"`+strings.Repeat("a", 40)+`","source_request":"`+strings.Repeat("b", 20)+`","extra":1}`), 1)
 	assertCode(t, data, CodeProtocolViolation)
-	h := sha256.Sum256(nil)
-	overbig := []byte(`{"protocol":1,"request_id":"r1","action":"version.create","app":"demo","args":{"tree":"x"},"body_kind":"git-pack","body_bytes":` + strconv.FormatInt(MaxBodyBytes+1, 10) + `,"body_sha256":"` + hex.EncodeToString(h[:]) + `","client_version":"test"}` + "\n")
-	assertCode(t, overbig, CodeProtocolViolation)
+	for _, field := range []string{
+		`"commit":"` + strings.Repeat("A", 40) + `","source_request":"` + strings.Repeat("b", 20) + `"`,
+		`"commit":"` + strings.Repeat("a", 40) + `","source_request":"bad"`,
+	} {
+		bad := bytes.Replace(validRequest(), []byte(`"action":"app.create"`), []byte(`"action":"version.create"`), 1)
+		bad = bytes.Replace(bad, []byte(`"args":{"name":"demo"}`), []byte(`{"ARGS"}`), 1)
+		bad = bytes.Replace(bad, []byte("ARGS"), []byte(field), 1)
+		assertCode(t, bad, CodeProtocolViolation)
+	}
 }
 
 func TestDeployArgsRequireVersionAndRejectUnknownFields(t *testing.T) {
@@ -170,8 +159,16 @@ func TestHistoryArgsAndResultsStrictRoundTrip(t *testing.T) {
 			t.Fatalf("%s args were not typed", tc.action)
 		}
 	}
-	listJSON, _ := json.Marshal(VersionListResult{Versions: []VersionSummary{{ID: "v_1", CreatedAt: NewTimestamp(time.Now().UTC()), Actor: "m_a"}}})
-	if _, err := DecodeResult("version.list", listJSON); err != nil {
+	commit := strings.Repeat("a", 40)
+	sourceRequest := strings.Repeat("b", 20)
+	listJSON, _ := json.Marshal(VersionListResult{Versions: []VersionSummary{{ID: "v_1", CreatedAt: NewTimestamp(time.Now().UTC()), Actor: "m_a", SourceCommit: commit, SourceRequest: sourceRequest}}})
+	value, err := DecodeResult("version.list", listJSON)
+	if err != nil || value.(VersionListResult).Versions[0].SourceCommit != commit || value.(VersionListResult).Versions[0].SourceRequest != sourceRequest {
+		t.Fatal(err)
+	}
+	projectionJSON, _ := json.Marshal(VersionInspectResult{Version: VersionProjection{Schema: 1, ID: "v_1", App: "a_demo", CreatedAt: NewTimestamp(time.Now().UTC()), Actor: "m_a", Sponsor: "m_a", SourceCommit: commit, SourceRequest: sourceRequest, ClientVersion: "test", ImageDigest: "sha256:" + strings.Repeat("a", 64), Processes: []VersionProcess{{Name: "web", CommandForm: "none"}}, Vars: map[string]string{}}})
+	value, err = DecodeResult("version.inspect", projectionJSON)
+	if err != nil || value.(VersionInspectResult).Version.SourceCommit != commit || value.(VersionInspectResult).Version.SourceRequest != sourceRequest {
 		t.Fatal(err)
 	}
 	deploymentJSON, _ := json.Marshal(DeploymentListResult{Deployments: []DeploymentSummary{}})

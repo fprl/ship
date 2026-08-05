@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 
@@ -23,9 +22,11 @@ import (
 )
 
 const defaultStorageRoot = "/var/lib/ship"
-const maxGatewayInput = protocol.MaxHeaderBytes + protocol.MaxBodyBytes
 
-var objectIDRE = regexp.MustCompile(`^[0-9a-fA-F]{40}$|^[0-9a-fA-F]{64}$`)
+// maxGatewayInput is the header line and its terminator. Source travels by git
+// push (SPEC §7), so the gateway never buffers a large body, and authorization
+// can no longer be preceded by an expensive read.
+const maxGatewayInput = protocol.MaxHeaderBytes + 1
 
 // systemdRun is the only gateway-owned external runner. Tests replace it to
 // verify launch ordering without requiring systemd on the development host.
@@ -44,7 +45,7 @@ func Run(identityID string, stdin io.Reader, stdout io.Writer) error {
 	if err != nil {
 		return protocol.EncodeResponse(stdout, failure("unknown", protocol.CodeProtocolViolation, "invalid request"))
 	}
-	req, body, err := protocol.DecodeRequest(data)
+	req, _, err := protocol.DecodeRequest(data)
 	if err != nil {
 		return protocol.EncodeResponse(stdout, failure("unknown", errorCode(err), safeError(err)))
 	}
@@ -54,7 +55,7 @@ func Run(identityID string, stdin io.Reader, stdout io.Writer) error {
 		return protocol.EncodeResponse(stdout, failure(req.RequestID, protocol.CodeUnauthorized, "identity is not authorized"))
 	}
 
-	response := dispatch(root, member, req, body)
+	response := dispatch(root, member, req)
 	return protocol.EncodeResponse(stdout, response)
 }
 
@@ -113,7 +114,7 @@ func readBounded(r io.Reader, limit int) ([]byte, error) {
 	return b, nil
 }
 
-func dispatch(root string, member records.Member, req protocol.Request, body []byte) protocol.Response {
+func dispatch(root string, member records.Member, req protocol.Request) protocol.Response {
 	switch req.Action {
 	case "app.create":
 		args := req.TypedArgs().(*protocol.AppCreateArgs)
@@ -142,16 +143,9 @@ func dispatch(root string, member records.Member, req protocol.Request, body []b
 			return failure(req.RequestID, protocol.CodeNotFound, "App not found")
 		}
 		return inspectApp(root, req.RequestID, a)
-	case "source.negotiate":
-		args := req.TypedArgs().(*protocol.SourceNegotiateArgs)
-		missing, err := negotiateSource(root, args.Objects)
-		if err != nil {
-			return failure(req.RequestID, protocol.CodeProtocolViolation, "source negotiation failed")
-		}
-		return protocol.NewResult(req.RequestID, protocol.SourceNegotiateResult{Missing: missing})
 	case "version.create":
 		args := req.TypedArgs().(*protocol.VersionCreateArgs)
-		return createVersion(root, member, req, *args, body)
+		return createVersion(root, member, req, *args)
 	case "operation.inspect":
 		args := req.TypedArgs().(*protocol.OperationInspectArgs)
 		return inspectOperation(root, req.RequestID, args.Operation)
@@ -189,7 +183,7 @@ func listVersions(root, requestID, app string) protocol.Response {
 	}
 	items := make([]protocol.VersionSummary, 0, len(versions))
 	for _, v := range versions {
-		items = append(items, protocol.VersionSummary{ID: v.ID, CreatedAt: v.CreatedAt, Actor: v.Actor, Message: v.Message, ImageDigest: v.ImageDigest, SourceTree: v.SourceTree})
+		items = append(items, protocol.VersionSummary{ID: v.ID, CreatedAt: v.CreatedAt, Actor: v.Actor, Message: v.Message, ImageDigest: v.ImageDigest, SourceCommit: v.SourceCommit, SourceRequest: v.SourceRequest})
 	}
 	return protocol.NewResult(requestID, protocol.VersionListResult{Versions: items})
 }
@@ -214,7 +208,7 @@ func inspectVersion(root, requestID, app, versionID string) protocol.Response {
 	}
 	return protocol.NewResult(requestID, protocol.VersionInspectResult{Version: protocol.VersionProjection{
 		Schema: v.Schema, ID: v.ID, App: v.App, CreatedAt: v.CreatedAt, Actor: v.Actor, Sponsor: v.Sponsor, Message: v.Message,
-		SourceTree: v.SourceTree, ClientVersion: v.ClientVersion, ImageDigest: v.ImageDigest, Processes: processes,
+		SourceCommit: v.SourceCommit, SourceRequest: v.SourceRequest, ClientVersion: v.ClientVersion, ImageDigest: v.ImageDigest, Processes: processes,
 		Routes: versionRoutes(v.Routes), Vars: v.Vars, SpecDigest: v.SpecDigest,
 	}})
 }
@@ -248,87 +242,10 @@ func listDeployments(root, requestID, app string) protocol.Response {
 	return protocol.NewResult(requestID, protocol.DeploymentListResult{Deployments: items})
 }
 
-func negotiateSource(root string, offered []string) ([]string, error) {
-	store, err := ensureObjectStore(root)
-	if err != nil {
-		return nil, err
-	}
-	ids := make([]string, 0, len(offered))
-	seen := make(map[string]struct{}, len(offered))
-	for _, id := range offered {
-		id = strings.ToLower(id)
-		if !objectIDRE.MatchString(id) {
-			return nil, fmt.Errorf("invalid object ID %q", id)
-		}
-		if _, ok := seen[id]; ok {
-			continue
-		}
-		seen[id] = struct{}{}
-		ids = append(ids, id)
-	}
-	if len(ids) == 0 {
-		return []string{}, nil
-	}
-	cmd := exec.Command("git", "--git-dir="+store, "cat-file", "--batch-check")
-	cmd.Stdin = strings.NewReader(strings.Join(ids, "\n") + "\n")
-	var out, stderr bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("git cat-file: %w: %s", err, strings.TrimSpace(stderr.String()))
-	}
-	missing := make([]string, 0)
-	for i, line := range strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) < 2 || fields[0] != ids[i] {
-			return nil, errors.New("invalid cat-file response")
-		}
-		if fields[1] == "missing" {
-			missing = append(missing, ids[i])
-		}
-	}
-	return missing, nil
-}
-
-func ensureObjectStore(root string) (string, error) {
-	sourceRoot := filepath.Join(root, "source")
-	if err := os.MkdirAll(sourceRoot, 0700); err != nil {
-		return "", err
-	}
-	store := filepath.Join(sourceRoot, "objects")
-	if info, err := os.Stat(store); err == nil {
-		if !info.IsDir() {
-			return "", errors.New("source object store is not a directory")
-		}
-		if err := os.Chmod(store, 0700); err != nil {
-			return "", err
-		}
-		return store, nil
-	} else if !os.IsNotExist(err) {
-		return "", err
-	}
-	if err := os.Mkdir(store, 0700); err != nil && !os.IsExist(err) {
-		return "", err
-	}
-	if info, err := os.Stat(store); err != nil || !info.IsDir() {
-		if err == nil {
-			err = errors.New("source object store is not a directory")
-		}
-		return "", err
-	}
-	if err := os.Chmod(store, 0700); err != nil {
-		return "", err
-	}
-	if _, err := os.Stat(filepath.Join(store, "HEAD")); err == nil {
-		return store, nil
-	}
-	if err := exec.Command("git", "init", "--bare", "--quiet", store).Run(); err != nil {
-		return "", err
-	}
-	return store, nil
-}
-
-func createVersion(root string, member records.Member, req protocol.Request, args protocol.VersionCreateArgs, body []byte) protocol.Response {
+// createVersion accepts a build request only when the App's upload ref for this
+// source request points at exactly the claimed commit. That an object exists in
+// the repository is not authority to build it (P9b).
+func createVersion(root string, member records.Member, req protocol.Request, args protocol.VersionCreateArgs) protocol.Response {
 	appID := records.AppID(req.App)
 	if appID == "" {
 		return failure(req.RequestID, protocol.CodeInvalidName, "invalid App name")
@@ -336,14 +253,25 @@ func createVersion(root string, member records.Member, req protocol.Request, arg
 	if _, err := records.LoadApp(root, req.App); err != nil {
 		return failure(req.RequestID, protocol.CodeNotFound, "App not found")
 	}
-	return createOperationWithBody(root, member, req, "version.create", "", args, body)
+	repo, err := version.EnsureAppRepo(root, appID)
+	if err != nil {
+		return failure(req.RequestID, protocol.CodeProtocolViolation, "could not open App source repository")
+	}
+	bound := version.UploadRefCommit(repo, args.SourceRequest)
+	if bound == "" {
+		return failure(req.RequestID, protocol.CodeNotFound, "no uploaded source for this request; push again")
+	}
+	if bound != args.Commit {
+		return failure(req.RequestID, protocol.CodeProtocolViolation, "uploaded source does not match the requested commit")
+	}
+	return createOperationRecord(root, member, req, "version.create", args)
 }
 
 func createOperation(root string, member records.Member, req protocol.Request, action, target, message string) protocol.Response {
-	return createOperationWithBody(root, member, req, action, target, protocol.VersionCreateArgs{Message: message}, nil)
+	return createOperationRecord(root, member, req, action, protocol.VersionCreateArgs{Message: message}, target)
 }
 
-func createOperationWithBody(root string, member records.Member, req protocol.Request, action, target string, args protocol.VersionCreateArgs, body []byte) protocol.Response {
+func createOperationRecord(root string, member records.Member, req protocol.Request, action string, args protocol.VersionCreateArgs, target ...string) protocol.Response {
 	appID := records.AppID(req.App)
 	if appID == "" {
 		return failure(req.RequestID, protocol.CodeInvalidName, "invalid App name")
@@ -351,30 +279,40 @@ func createOperationWithBody(root string, member records.Member, req protocol.Re
 	if _, err := records.LoadApp(root, req.App); err != nil {
 		return failure(req.RequestID, protocol.CodeNotFound, "App not found")
 	}
-	opID, err := records.NewOperationID()
-	if err != nil {
-		return failure(req.RequestID, protocol.CodeProtocolViolation, "could not allocate operation")
-	}
 	request := records.OperationRequest{
-		Schema: 1, ID: opID, Action: action, App: appID,
+		Schema: 1, Action: action, App: appID,
 		Actor: member.ID, Sponsor: member.ID, CreatedAt: protocol.NewTimestamp(time.Now().UTC()),
-		Tree: args.Tree, Message: args.Message, BodySHA256: req.BodySHA256,
+		Message: args.Message,
 	}
-	if action == "deploy" || action == "rollback" {
-		request.Tree = target
-		request.BodySHA256 = ""
+	var opID string
+	if action == "version.create" {
+		// The operation ID is derived from the source request, so repeating the
+		// request cannot fork a second operation: the immutable record publish
+		// below refuses the duplicate and the original ID is returned.
+		opID = "op_" + args.SourceRequest
+		request.Commit = args.Commit
+		request.SourceRequest = args.SourceRequest
+	} else {
+		allocated, err := records.NewOperationID()
+		if err != nil {
+			return failure(req.RequestID, protocol.CodeProtocolViolation, "could not allocate operation")
+		}
+		opID = allocated
+		if len(target) != 0 {
+			request.Target = target[0]
+		}
 	}
+	request.ID = opID
 	if err := records.CreateOperationRequest(root, request); err != nil {
+		if errors.Is(err, records.ErrAlreadyExists) {
+			// Idempotent by source request: the caller retried a request the box
+			// already accepted.
+			return protocol.NewResult(req.RequestID, operationResult(req.Action, opID))
+		}
 		return failure(req.RequestID, protocol.CodeProtocolViolation, "could not persist operation")
 	}
 	opDir := filepath.Join(root, "operations", opID)
 	cleanup := func() { _ = os.RemoveAll(opDir) }
-	if len(body) != 0 {
-		if err := writeStaging(filepath.Join(opDir, "staging.pack"), body); err != nil {
-			cleanup()
-			return failure(req.RequestID, protocol.CodeProtocolViolation, "could not stage source pack")
-		}
-	}
 	unit := "ship-op-" + opID + ".service"
 	// Containers must outlive the launching operation unit; conmon lives in the unit cgroup.
 	if err := systemdRun("--unit="+unit, "--property=KillMode=process", "/usr/local/bin/ship", "_operation-run", opID); err != nil {
@@ -443,31 +381,6 @@ func operationResult(action, operation string) any {
 	default:
 		return protocol.RollbackResult{Operation: operation}
 	}
-}
-
-func writeStaging(path string, body []byte) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-	if err != nil {
-		return err
-	}
-	ok := false
-	defer func() {
-		if !ok {
-			_ = f.Close()
-			_ = os.Remove(path)
-		}
-	}()
-	if _, err := f.Write(body); err != nil {
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	ok = true
-	return nil
 }
 
 func inspectOperation(root, requestID, operationID string) protocol.Response {

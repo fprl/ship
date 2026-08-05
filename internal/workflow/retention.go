@@ -9,9 +9,14 @@ import (
 
 	"ship/internal/manifest"
 	"ship/internal/records"
+	"ship/internal/version"
 )
 
 var removeVersionDirectory = os.RemoveAll
+
+// Indirected so retention's unit tests do not need a real Git repository.
+var deleteUploadRef = version.DeleteUploadRef
+var maintainAppRepo = version.MaintainAppRepo
 
 // EnforceRetention keeps the committed Version, its warm parent when the
 // parent window is active, and the configured newest Version history. It is
@@ -74,6 +79,8 @@ func EnforceRetention(root string, app records.App, box manifest.BoxConfig, curr
 		keep[versionID] = true
 	}
 
+	repo := version.AppRepo(root, app.ID)
+	prunedRefs := false
 	for _, version := range versions {
 		if keep[version.ID] {
 			continue
@@ -82,6 +89,23 @@ func EnforceRetention(root string, app records.App, box manifest.BoxConfig, curr
 		if err := removeVersionDirectory(path); err != nil {
 			failures = append(failures, fmt.Sprintf("prune Version %s: %v", version.ID, err))
 			continue
+		}
+		// The Version named its upload ref, so pruning the Version releases the
+		// ref. Refs with no Version yet are in-flight pushes and are left alone:
+		// deleting one would break a concurrent deploy. They are transport state
+		// a later explicit gc reclaims, as image bytes are.
+		if version.SourceRequest == "" {
+			continue
+		}
+		if err := deleteUploadRef(repo, version.SourceRequest); err != nil {
+			failures = append(failures, fmt.Sprintf("prune upload ref for %s: %v", version.ID, err))
+			continue
+		}
+		prunedRefs = true
+	}
+	if prunedRefs {
+		if err := maintainAppRepo(repo); err != nil {
+			failures = append(failures, fmt.Sprintf("maintain source repository: %v", err))
 		}
 	}
 	if len(failures) != 0 {
