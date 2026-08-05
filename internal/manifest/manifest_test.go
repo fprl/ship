@@ -194,6 +194,39 @@ paths = ["/", "/z"]
 	}
 }
 
+func TestParseAppManifestRejectsIndistinguishableRoutes(t *testing.T) {
+	tests := map[string]string{
+		"direct overlap": `app="shop"
+box="box.example.com"
+[routes.front]
+process="web"
+hosts=["shop.box.example.com"]
+paths=["/"]
+[routes.back]
+process="web"
+hosts=["shop.box.example.com"]
+paths=["/"]`,
+		"expanded overlap": `app="shop"
+box="box.example.com"
+[routes.front]
+process="web"
+hosts=["shop.box.example.com", "www.shop.box.example.com"]
+paths=["/"]
+[routes.back]
+process="web"
+hosts=["shop.box.example.com"]
+paths=["/", "/api"]`,
+	}
+	for name, data := range tests {
+		t.Run(name, func(t *testing.T) {
+			_, err := ParseAppManifest([]byte(data))
+			if err == nil || !strings.Contains(err.Error(), "front") || !strings.Contains(err.Error(), "back") {
+				t.Fatalf("error = %v, want both route names", err)
+			}
+		})
+	}
+}
+
 func TestParseAppManifestAcceptsSyntacticallyValidForeignRouteHost(t *testing.T) {
 	m, err := ParseAppManifest([]byte(`app="a"
 box="ship-proof"

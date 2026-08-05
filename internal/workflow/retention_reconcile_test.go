@@ -453,7 +453,7 @@ func TestDeployRetentionWarningRunsAfterWatchWithoutFailing(t *testing.T) {
 		return []byte(`{"ok":true}`), nil
 	}
 	ActivateProjection = func(string, []byte) error { events = append(events, "activate"); return nil }
-	WatchServing = func(string) error { events = append(events, "watch"); return nil }
+	WatchServing = func([]records.Route) error { events = append(events, "watch"); return nil }
 	oldRemove := removeVersionDirectory
 	t.Cleanup(func() { removeVersionDirectory = oldRemove })
 	removeVersionDirectory = func(string) error { events = append(events, "retention"); return errors.New("history busy") }

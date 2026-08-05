@@ -160,10 +160,16 @@ func validateVersion(v Version) error {
 	if len(v.Routes) == 0 {
 		return errors.New("Version requires a route")
 	}
+	routePairs := make(map[[2]string]string, len(v.Routes))
 	for _, r := range v.Routes {
 		if r.Name == "" || r.Host == "" || r.Path == "" || !processNames[r.Process] {
 			return errors.New("invalid Version route")
 		}
+		pair := [2]string{r.Host, r.Path}
+		if previous, ok := routePairs[pair]; ok {
+			return fmt.Errorf("routes %s and %s have indistinguishable host %q and path %q", previous, r.Name, r.Host, r.Path)
+		}
+		routePairs[pair] = r.Name
 	}
 	for k := range v.Vars {
 		if k == "" {

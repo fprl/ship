@@ -202,10 +202,52 @@ func runDeployment(root string, op records.OperationRequest, reason string) (rec
 			}
 		}
 		if err := activateAll(root, box.AdminSocket); err != nil {
+			payload = records.OperationPayload{VersionID: d.Version, DeploymentID: d.ID, ImageDigest: v.ImageDigest}
+			if d.Parent != "" {
+				parent, parentErr := records.LoadDeployment(root, op.App, d.Parent)
+				if parentErr == nil {
+					parentVersion, versionErr := records.LoadVersion(root, op.App, parent.Version)
+					if versionErr == nil {
+						rollbackID, idErr := records.NextDeploymentID(root, op.App)
+						if idErr == nil {
+							rollback := records.Deployment{
+								Schema:             1,
+								ID:                 rollbackID,
+								App:                op.App,
+								Version:            parentVersion.ID,
+								Parent:             d.ID,
+								Actor:              op.Actor,
+								Sponsor:            op.Sponsor,
+								CreatedAt:          protocol.NewTimestamp(time.Now().UTC()),
+								Reason:             "rollback",
+								TriggerOperationID: op.ID,
+							}
+							if createErr := records.CreateDeployment(root, rollback); createErr == nil {
+								if currentErr := records.WriteCurrent(root, op.App, rollback.ID); currentErr == nil {
+									payload = records.OperationPayload{VersionID: parentVersion.ID, DeploymentID: rollback.ID, ImageDigest: parentVersion.ImageDigest}
+									if recoveryErr := activateAll(root, box.AdminSocket); recoveryErr != nil {
+										err = fmt.Errorf("initial activation: %v; rollback activation: %w", err, recoveryErr)
+									}
+								} else {
+									log.Printf("ship deploy: rollback current selection could not be written App=%s Deployment=%s: %v", op.App, rollback.ID, currentErr)
+								}
+							} else {
+								log.Printf("ship deploy: rollback Deployment could not be written App=%s Deployment=%s: %v", op.App, rollback.ID, createErr)
+							}
+						} else {
+							log.Printf("ship deploy: rollback Deployment ID could not be allocated App=%s: %v", op.App, idErr)
+						}
+					} else {
+						log.Printf("ship deploy: rollback parent Version could not be loaded App=%s Deployment=%s: %v", op.App, parent.ID, versionErr)
+					}
+				} else {
+					log.Printf("ship deploy: rollback parent Deployment could not be loaded App=%s Deployment=%s: %v", op.App, d.Parent, parentErr)
+				}
+			}
 			return &stageFailure{stage: "edge", code: "serves_error", msg: "Caddy projection could not be activated", err: err}
 		}
 		workerWarning := ensureProductionWorkers(v)
-		if err := WatchServing(v.Routes[0].Host); err != nil {
+		if err := WatchServing(v.Routes); err != nil {
 			return &stageFailure{stage: "watch", code: "serves_error", msg: "serving health did not recover", err: err}
 		}
 		payload = records.OperationPayload{VersionID: v.ID, DeploymentID: deploymentID, ImageDigest: v.ImageDigest}
@@ -479,19 +521,42 @@ func loadBoxConfig() (manifest.BoxConfig, error) {
 	return manifest.ParseBoxConfig(b)
 }
 
-func watchServing(host string) error {
+func watchServing(routes []records.Route) error {
 	client := &http.Client{Timeout: watchEvery, CheckRedirect: func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}}
-	return watchServingWith(host, client.Do)
+	return watchServingWith(routes, client.Do)
 }
 
-func watchServingWith(host string, do func(*http.Request) (*http.Response, error)) error {
+func watchServingWith(routes []records.Route, do func(*http.Request) (*http.Response, error)) error {
+	type routeProbe struct {
+		host string
+		path string
+	}
+	probes := make([]routeProbe, 0, len(routes))
+	seen := make(map[routeProbe]struct{}, len(routes))
+	for _, route := range routes {
+		probe := routeProbe{host: route.Host, path: route.Path}
+		if _, ok := seen[probe]; ok {
+			continue
+		}
+		seen[probe] = struct{}{}
+		probes = append(probes, probe)
+	}
+	if len(probes) == 0 {
+		return errors.New("serving watch has no routes")
+	}
+
 	deadline := time.Now().Add(watchDeadline)
 	for {
-		req, err := http.NewRequest(http.MethodGet, "http://127.0.0.1:80/", nil)
-		if err == nil {
-			req.Host = host
+		allPassed := true
+		for _, probe := range probes {
+			req, err := http.NewRequest(http.MethodGet, "http://127.0.0.1:80"+probe.path, nil)
+			if err != nil {
+				allPassed = false
+				continue
+			}
+			req.Host = probe.host
 			resp, requestErr := do(req)
 			if requestErr == nil {
 				if resp != nil && resp.Body != nil {
@@ -499,9 +564,13 @@ func watchServingWith(host string, do func(*http.Request) (*http.Response, error
 					_ = resp.Body.Close()
 				}
 				if resp != nil && resp.StatusCode >= 200 && resp.StatusCode <= 299 {
-					return nil
+					continue
 				}
 			}
+			allPassed = false
+		}
+		if allPassed {
+			return nil
 		}
 		if time.Now().After(deadline) {
 			return errors.New("serving deadline exceeded")

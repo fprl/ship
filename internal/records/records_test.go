@@ -232,6 +232,15 @@ func TestVersionValidationRejectsRouteWithoutProcess(t *testing.T) {
 	}
 }
 
+func TestVersionValidationRejectsIndistinguishableRoutes(t *testing.T) {
+	v := testVersion()
+	v.Routes = append(v.Routes, Route{Name: "api", Host: "shop.example.com", Path: "/", Process: "web"})
+	v.SpecDigest, _ = VersionSpecDigest(v)
+	if err := validateVersion(v); err == nil || !strings.Contains(err.Error(), "default") || !strings.Contains(err.Error(), "api") {
+		t.Fatalf("error = %v, want both route names", err)
+	}
+}
+
 func TestVersionValidationAllowsNonRoutedProcessWithoutPort(t *testing.T) {
 	v := testVersion()
 	v.Processes = append(v.Processes, Process{Name: "worker", CommandForm: "exec", Exec: []string{"worker"}})

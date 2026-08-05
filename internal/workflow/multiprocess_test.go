@@ -65,7 +65,7 @@ func TestMultiProcessDeployOrdersRoutesWorkersAndCommit(t *testing.T) {
 		return []byte(`{"ok":true}`), nil
 	}
 	ActivateProjection = func(string, []byte) error { events = append(events, "edge"); return nil }
-	WatchServing = func(string) error { events = append(events, "watch"); return nil }
+	WatchServing = func([]records.Route) error { events = append(events, "watch"); return nil }
 
 	if err := RunDeploy(root, op); err != nil {
 		t.Fatal(err)
@@ -150,7 +150,7 @@ func TestMultiProcessWorkerFailureCommitsAndRollbackRecreatesParentWorker(t *tes
 	}
 	CompileProjection = func([]edge.AppInput) ([]byte, error) { return []byte(`{"ok":true}`), nil }
 	ActivateProjection = func(string, []byte) error { return nil }
-	WatchServing = func(string) error { return nil }
+	WatchServing = func([]records.Route) error { return nil }
 	if err := RunDeploy(root, deployOp); err != nil {
 		t.Fatal(err)
 	}

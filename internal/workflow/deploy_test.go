@@ -54,7 +54,7 @@ func TestDeployOrdersReadinessBeforeCommitAndActivationAfterPointer(t *testing.T
 		events = append(events, "activate")
 		return nil
 	}
-	WatchServing = func(string) error { events = append(events, "watch"); return nil }
+	WatchServing = func([]records.Route) error { events = append(events, "watch"); return nil }
 
 	if err := RunDeploy(root, op); err != nil {
 		t.Fatal(err)
@@ -108,7 +108,7 @@ func TestDeployCandidateFailureLeavesCurrentAndRemovesCandidateOnly(t *testing.T
 	}
 }
 
-func TestDeployActivationFailureLeavesNewCurrentAndSkipsCreationOnExactReuse(t *testing.T) {
+func TestDeployActivationFailureRollsBackToValidParent(t *testing.T) {
 	root, v, op := deployFixture(t, true)
 	config := filepath.Join(t.TempDir(), "box.toml")
 	if err := os.WriteFile(config, []byte("domain = \"box.example\"\n"), 0600); err != nil {
@@ -128,7 +128,14 @@ func TestDeployActivationFailureLeavesNewCurrentAndSkipsCreationOnExactReuse(t *
 	ObservedPort = func(string, int) (int, error) { return 18080, nil }
 	ReadinessGate = func(records.Version, string, string, int) error { return nil }
 	CompileProjection = func([]edge.AppInput) ([]byte, error) { return []byte(`{"ok":true}`), nil }
-	ActivateProjection = func(string, []byte) error { return errors.New("caddy rejected projection") }
+	activations := 0
+	ActivateProjection = func(string, []byte) error {
+		activations++
+		if activations == 1 {
+			return errors.New("caddy rejected projection")
+		}
+		return nil
+	}
 
 	if err := RunDeploy(root, op); err == nil {
 		t.Fatal("activation failure was accepted")
@@ -137,11 +144,61 @@ func TestDeployActivationFailureLeavesNewCurrentAndSkipsCreationOnExactReuse(t *
 		t.Fatal("exact-label reuse created a new container")
 	}
 	current, err := records.ReadCurrent(root, "a_shop")
-	if err != nil || current != "d_2" {
+	if err != nil || current != "d_3" {
 		t.Fatalf("current = %q, %v", current, err)
 	}
+	rollback, err := records.LoadDeployment(root, "a_shop", "d_3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rollback.Version != v.ID || rollback.Parent != "d_2" || rollback.Reason != "rollback" || rollback.TriggerOperationID != op.ID {
+		t.Fatalf("rollback Deployment = %#v", rollback)
+	}
 	result, err := records.LoadOperationResult(root, op.ID)
-	if err != nil || result.Success || result.Stage != "edge" || result.Error == nil || result.Error.Code != "serves_error" {
+	if err != nil || result.Success || result.Stage != "edge" || result.Error == nil || result.Error.Code != "serves_error" || result.Payload.DeploymentID != "d_3" || result.Payload.VersionID != v.ID {
+		t.Fatalf("result = %#v, %v", result, err)
+	}
+}
+
+func TestDeployActivationFailureWithoutParentKeepsCommittedSelection(t *testing.T) {
+	root, v, op := deployFixture(t, false)
+	config := filepath.Join(t.TempDir(), "box.toml")
+	if err := os.WriteFile(config, []byte("domain = \"box.example\"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SHIP_BOX_CONFIG", config)
+	old := saveWorkflowHooks()
+	t.Cleanup(func() { restoreWorkflowHooks(old) })
+	FindManaged = func(string) ([]shipruntime.ManagedContainer, error) { return nil, nil }
+	CreateProcessContainer = func(records.Version, string) (string, error) { return "candidate", nil }
+	ObservedPort = func(string, int) (int, error) { return 18080, nil }
+	ReadinessGate = func(records.Version, string, string, int) error { return nil }
+	CompileProjection = func([]edge.AppInput) ([]byte, error) { return []byte(`{"ok":true}`), nil }
+	activations := 0
+	ActivateProjection = func(string, []byte) error {
+		activations++
+		return errors.New("caddy rejected projection")
+	}
+
+	if err := RunDeploy(root, op); err == nil {
+		t.Fatal("activation failure was accepted")
+	}
+	if activations != 1 {
+		t.Fatalf("activation attempts = %d, want one", activations)
+	}
+	current, err := records.ReadCurrent(root, "a_shop")
+	if err != nil || current != "d_1" {
+		t.Fatalf("current = %q, %v", current, err)
+	}
+	deployment, err := records.LoadDeployment(root, "a_shop", current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if deployment.Parent != "" {
+		t.Fatalf("committed Deployment parent = %q, want empty", deployment.Parent)
+	}
+	result, err := records.LoadOperationResult(root, op.ID)
+	if err != nil || result.Success || result.Stage != "edge" || result.Error == nil || result.Error.Code != "serves_error" || result.Payload.DeploymentID != "d_1" || result.Payload.VersionID != v.ID {
 		t.Fatalf("result = %#v, %v", result, err)
 	}
 }
@@ -178,7 +235,7 @@ func TestRollbackReusesWarmParentAndPublishesFreshDeployment(t *testing.T) {
 	ReadinessGate = func(records.Version, string, string, int) error { return nil }
 	CompileProjection = func([]edge.AppInput) ([]byte, error) { return []byte(`{"ok":true}`), nil }
 	ActivateProjection = func(string, []byte) error { return nil }
-	WatchServing = func(string) error { return nil }
+	WatchServing = func([]records.Route) error { return nil }
 
 	if err := RunRollback(root, op); err != nil {
 		t.Fatal(err)
@@ -248,7 +305,8 @@ func TestWatchServingRejects308Redirect(t *testing.T) {
 	watchDeadline, watchEvery = 2*time.Millisecond, time.Millisecond
 	t.Cleanup(func() { watchDeadline, watchEvery = oldDeadline, oldEvery })
 	calls := 0
-	err := watchServingWith("shop.box.example", func(req *http.Request) (*http.Response, error) {
+	routes := []records.Route{{Host: "shop.box.example", Path: "/"}}
+	err := watchServingWith(routes, func(req *http.Request) (*http.Response, error) {
 		calls++
 		if req.Host != "shop.box.example" || req.URL.String() != "http://127.0.0.1:80/" {
 			t.Fatalf("watch request = host %q URL %q", req.Host, req.URL)
@@ -257,6 +315,28 @@ func TestWatchServingRejects308Redirect(t *testing.T) {
 	})
 	if err == nil || calls == 0 {
 		t.Fatalf("308 was accepted, err=%v calls=%d", err, calls)
+	}
+}
+
+func TestWatchServingRequiresEveryUniqueRoute(t *testing.T) {
+	oldDeadline, oldEvery := watchDeadline, watchEvery
+	watchDeadline, watchEvery = 2*time.Millisecond, time.Millisecond
+	t.Cleanup(func() { watchDeadline, watchEvery = oldDeadline, oldEvery })
+	routes := []records.Route{
+		{Host: "shop.box.example", Path: "/"},
+		{Host: "shop.box.example", Path: "/api"},
+		{Host: "shop.box.example", Path: "/api"},
+	}
+	calls := map[string]int{}
+	err := watchServingWith(routes, func(req *http.Request) (*http.Response, error) {
+		calls[req.URL.Path]++
+		if req.URL.Path != "/" || req.Host != "shop.box.example" {
+			return &http.Response{StatusCode: http.StatusBadGateway, Body: io.NopCloser(strings.NewReader("failed")), Request: req}, nil
+		}
+		return &http.Response{StatusCode: http.StatusNoContent, Body: io.NopCloser(strings.NewReader("ok")), Request: req}, nil
+	})
+	if err == nil || calls["/"] == 0 || calls["/api"] == 0 {
+		t.Fatalf("failed second route was accepted, err=%v calls=%v", err, calls)
 	}
 }
 
@@ -271,7 +351,7 @@ type workflowHooks struct {
 	find     func(string) ([]shipruntime.ManagedContainer, error)
 	compile  func([]edge.AppInput) ([]byte, error)
 	activate func(string, []byte) error
-	watch    func(string) error
+	watch    func([]records.Route) error
 }
 
 func saveWorkflowHooks() workflowHooks {

@@ -148,12 +148,19 @@ func ParseAppManifest(data []byte) (Manifest, error) {
 	}
 	routed := make(map[string]bool, len(m.Routes))
 	routeNames := make(map[string]bool, len(m.Routes))
+	resolvedRoutes := make(map[routePair]string, len(m.Routes))
 	for _, route := range m.Routes {
 		routed[route.Process] = true
 		if routeNames[route.Name] {
 			v.add("routes."+route.Name, "duplicate route name")
 		}
 		routeNames[route.Name] = true
+		pair := routePair{host: route.Host, path: route.Path}
+		if previous, ok := resolvedRoutes[pair]; ok {
+			v.add("routes."+route.Name, fmt.Sprintf("conflicts with route %s: host %q and path %q are indistinguishable", previous, route.Host, route.Path))
+		} else {
+			resolvedRoutes[pair] = route.Name
+		}
 	}
 	for i := range m.Processes {
 		if !m.Processes[i].previewSet {

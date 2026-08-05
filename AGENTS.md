@@ -88,6 +88,10 @@ this loop until the exit test passes or a stop rule fires.
 
 - **Model defect.** Cause says the state model permits a bad state. Report the
   shape; do not implement around it.
+- **Unproven mechanism.** The work depends on a Linux primitive or mechanism
+  interaction with no `proofs/` evidence and real failure consequences.
+  Stop and propose a P-proof to the supervisor or Franco before writing
+  product code on the assumption. Proofs are cheaper than converters.
 - **The fix is outgrowing the thing it fixes.** Either is sufficient: a third
   variant of the same construct (error type, recovery path, or branch over the
   same fields), or hand-written recovery repeated at more than two call sites.
