@@ -144,6 +144,13 @@ EOF
     | sed -E 's/(ssh-(rsa|ed25519)|ecdsa-[^[:space:]]+|SHA256:[A-Za-z0-9+/=]+|[A-Za-z0-9+/]{30,}={0,2})/[REDACTED]/g' \
     >"${artifact_dir}/sshd-auth-journal.txt" 2>&1 || true
   ssh_proof_script <<'EOF' \
+    >"${artifact_dir}/podman-auto-update-state.txt" 2>&1 || true
+for unit in podman-auto-update.timer podman-auto-update.service; do
+  printf '%s: ' "${unit}"
+  systemctl is-enabled "${unit}" 2>&1 || true
+done
+EOF
+  ssh_proof_script <<'EOF' \
     >"${artifact_dir}/sshd-authorized-keys.txt" 2>&1 || true
 sshd -T | grep -i authorizedkeysfile
 EOF
@@ -232,6 +239,7 @@ EOF
   fi
   if ! ssh_proof_script <<'EOF'; then
 set -euo pipefail
+systemctl unmask podman-auto-update.timer podman-auto-update.service >/dev/null 2>&1 || true
 systemctl disable --now ship-reconcile.timer ship-reconcile.service ship-routes.service ship-boot-barrier.service >/dev/null 2>&1 || true
 rm -f -- \
   /etc/systemd/system/ship-boot-barrier.service \
@@ -328,6 +336,8 @@ EOF
 
   if ! ssh_proof_script <<'EOF'
 set -euo pipefail
+    # No distro job may prune images retained Versions reference.
+    systemctl mask --now podman-auto-update.timer podman-auto-update.service
     install -d -m 0755 /etc/systemd/system/caddy.service.d
     install -d -m 0700 /run/caddy
     umask 077
