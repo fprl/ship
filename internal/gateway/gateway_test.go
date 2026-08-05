@@ -59,7 +59,7 @@ func TestHistoryReadsExposeTypedProjectionsAndParentChains(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := 1; i <= 3; i++ {
-		v := records.Version{Schema: 1, ID: fmt.Sprintf("v_%d", i), App: "a_demo", CreatedAt: protocol.NewTimestamp(fixedTime().Add(time.Duration(i) * time.Second)), Actor: "m_bootstrap", Sponsor: "m_bootstrap", SourceTree: strings.Repeat("a", 40), ClientVersion: "test", ImageDigest: "sha256:" + strings.Repeat(fmt.Sprintf("%x", i), 64), Process: records.Process{Name: "web", CommandForm: "none", Port: 8080}, Routes: []records.Route{{Name: "default", Host: "demo.example", Path: "/", Process: "web"}}, Vars: map[string]string{}}
+		v := records.Version{Schema: 1, ID: fmt.Sprintf("v_%d", i), App: "a_demo", CreatedAt: protocol.NewTimestamp(fixedTime().Add(time.Duration(i) * time.Second)), Actor: "m_bootstrap", Sponsor: "m_bootstrap", SourceTree: strings.Repeat("a", 40), ClientVersion: "test", ImageDigest: "sha256:" + strings.Repeat(fmt.Sprintf("%x", i), 64), Processes: []records.Process{{Name: "web", CommandForm: "none", Port: 8080}}, Routes: []records.Route{{Name: "default", Host: "demo.example", Path: "/", Process: "web"}}, Vars: map[string]string{}}
 		v.SpecDigest, _ = records.VersionSpecDigest(v)
 		if err := records.CreateVersion(root, v); err != nil {
 			t.Fatal(err)
@@ -84,7 +84,7 @@ func TestHistoryReadsExposeTypedProjectionsAndParentChains(t *testing.T) {
 	}
 	inspect := run(t, "m_bootstrap", request(t, "version.inspect", "demo", protocol.VersionInspectArgs{Version: "v_2"}))
 	value, err = protocol.DecodeResult("version.inspect", inspect.Result)
-	if err != nil || value.(protocol.VersionInspectResult).Version.Process.Name != "web" {
+	if err != nil || len(value.(protocol.VersionInspectResult).Version.Processes) != 1 || value.(protocol.VersionInspectResult).Version.Processes[0].Name != "web" {
 		t.Fatalf("version inspect = %#v, %v", inspect, err)
 	}
 	deployments := run(t, "m_bootstrap", request(t, "deployment.list", "demo", protocol.DeploymentListArgs{}))

@@ -568,7 +568,7 @@ assert_post_reboot() {
     failure "POST_REBOOT_INSPECT_FAILED: app inspect slice --json failed"
     return 1
   fi
-  if ! jq -e '.ok == true and .result.current.deployment == "d_3" and .result.current.version == "v_1" and .result.runtime.running == true and .result.route.host == "slice.push.romanolosada.com"' <<<"${inspect_json}" >/dev/null; then
+  if ! jq -e '.ok == true and .result.current.deployment == "d_3" and .result.current.version == "v_1" and .result.processes[0].running == true and .result.route.host == "slice.push.romanolosada.com"' <<<"${inspect_json}" >/dev/null; then
     failure "POST_REBOOT_INSPECT_INVALID: app inspect disagrees with committed rollback state"
     return 1
   fi

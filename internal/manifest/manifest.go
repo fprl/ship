@@ -47,10 +47,10 @@ type Process struct {
 // intentionally not included: the box resolves host <app>.<box-domain> and
 // path / after reading this manifest.
 type Manifest struct {
-	App     string
-	Box     string
-	Process Process
-	Vars    map[string]string
+	App       string
+	Box       string
+	Processes []Process
+	Vars      map[string]string
 }
 
 type BoxConfig struct {
@@ -107,9 +107,9 @@ func ParseAppManifest(data []byte) (Manifest, error) {
 		v.add("box", "is required and must be non-empty")
 	}
 	if _, ok := raw["processes"]; ok {
-		m.Process = parseProcesses(raw["processes"], &v)
+		m.Processes = parseProcesses(raw["processes"], &v)
 	} else {
-		m.Process = Process{Name: "web", Command: Command{Kind: CommandImageDefault}}
+		m.Processes = []Process{{Name: "web", Command: Command{Kind: CommandImageDefault}}}
 	}
 	if vars, ok := raw["vars"]; ok {
 		parseVars(vars, m.Vars, &v)
@@ -222,12 +222,11 @@ func stringValue(x any, field string, v *validator) string {
 	return s
 }
 
-func parseProcesses(x any, v *validator) Process {
-	p := Process{Command: Command{Kind: CommandImageDefault}}
+func parseProcesses(x any, v *validator) []Process {
 	m, ok := x.(map[string]any)
 	if !ok {
 		v.add("processes", "must be a table")
-		return p
+		return nil
 	}
 	if len(m) != 1 {
 		v.add("processes", "must contain exactly one process entry")
@@ -238,16 +237,15 @@ func parseProcesses(x any, v *validator) Process {
 	}
 	sort.Strings(keys)
 	if len(keys) == 0 {
-		return p
+		return nil
 	}
+	processes := make([]Process, 0, len(keys))
 	for _, name := range keys {
 		candidate := Process{Name: name, Command: Command{Kind: CommandImageDefault}}
 		parseProcessEntry(name, m[name], &candidate, v)
-		if name == keys[0] {
-			p = candidate
-		}
+		processes = append(processes, candidate)
 	}
-	return p
+	return processes
 }
 
 func parseProcessEntry(name string, x any, p *Process, v *validator) {

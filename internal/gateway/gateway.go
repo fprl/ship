@@ -205,12 +205,17 @@ func inspectVersion(root, requestID, app, versionID string) protocol.Response {
 		}
 		return failure(requestID, protocol.CodeProtocolViolation, "could not inspect Version")
 	}
+	processes := make([]protocol.VersionProcess, 0, len(v.Processes))
+	for _, process := range v.Processes {
+		processes = append(processes, protocol.VersionProcess{
+			Name: process.Name, CommandForm: process.CommandForm, Shell: process.Shell, Exec: process.Exec, Port: process.Port,
+			Limits: versionLimits(process.Limits), HealthcheckHTTP: process.HealthcheckHTTP,
+		})
+	}
 	return protocol.NewResult(requestID, protocol.VersionInspectResult{Version: protocol.VersionProjection{
 		Schema: v.Schema, ID: v.ID, App: v.App, CreatedAt: v.CreatedAt, Actor: v.Actor, Sponsor: v.Sponsor, Message: v.Message,
-		SourceTree: v.SourceTree, ClientVersion: v.ClientVersion, ImageDigest: v.ImageDigest, Process: protocol.VersionProcess{
-			Name: v.Process.Name, CommandForm: v.Process.CommandForm, Shell: v.Process.Shell, Exec: v.Process.Exec, Port: v.Process.Port,
-			Limits: versionLimits(v.Process.Limits), HealthcheckHTTP: v.Process.HealthcheckHTTP,
-		}, Routes: versionRoutes(v.Routes), Vars: v.Vars, SpecDigest: v.SpecDigest,
+		SourceTree: v.SourceTree, ClientVersion: v.ClientVersion, ImageDigest: v.ImageDigest, Processes: processes,
+		Routes: versionRoutes(v.Routes), Vars: v.Vars, SpecDigest: v.SpecDigest,
 	}})
 }
 
@@ -380,7 +385,7 @@ func createOperationWithBody(root string, member records.Member, req protocol.Re
 }
 
 func inspectApp(root, requestID string, a records.App) protocol.Response {
-	result := protocol.AppInspectResult{AppRecordResult: protocol.AppRecordResult{ID: a.ID, Name: a.Name, CreatedAt: a.CreatedAt, Creator: a.Creator, Sponsor: a.Sponsor}, Current: protocol.AppInspectCurrent{}, Runtime: protocol.AppInspectRuntime{}, Route: protocol.AppInspectRoute{}}
+	result := protocol.AppInspectResult{AppRecordResult: protocol.AppRecordResult{ID: a.ID, Name: a.Name, CreatedAt: a.CreatedAt, Creator: a.Creator, Sponsor: a.Sponsor}, Current: protocol.AppInspectCurrent{}, Processes: []protocol.AppInspectProcess{}, Route: protocol.AppInspectRoute{}}
 	current, err := records.ReadCurrent(root, a.ID)
 	if errors.Is(err, records.ErrNotFound) {
 		return protocol.NewResult(requestID, result)
@@ -404,22 +409,27 @@ func inspectApp(root, requestID string, a records.App) protocol.Response {
 	if err != nil {
 		return failure(requestID, protocol.CodeProtocolViolation, "could not observe runtime")
 	}
-	for _, item := range managed {
-		if item.Labels["ship.managed"] != "true" || item.Labels["ship.app"] != a.ID || item.Labels["ship.version"] != v.ID || item.Labels["ship.process"] != v.Process.Name || item.Labels["ship.spec"] != v.SpecDigest {
-			continue
-		}
-		name := item.ID
-		if name == "" {
-			name = item.Name
-		}
-		result.Runtime = protocol.AppInspectRuntime{Container: name, Running: item.Running}
-		if item.Running {
-			port, portErr := runtime.ObservedPort(name, v.Process.Port)
-			if portErr == nil {
-				result.Runtime.Port = port
+	for _, process := range v.Processes {
+		projection := protocol.AppInspectProcess{Name: process.Name}
+		for _, item := range managed {
+			if item.Labels["ship.managed"] != "true" || item.Labels["ship.app"] != a.ID || item.Labels["ship.version"] != v.ID || item.Labels["ship.process"] != process.Name || item.Labels["ship.spec"] != v.SpecDigest {
+				continue
 			}
+			name := item.ID
+			if name == "" {
+				name = item.Name
+			}
+			projection.Container = name
+			projection.Running = item.Running
+			if item.Running {
+				port, portErr := runtime.ObservedPort(name, process.Port)
+				if portErr == nil {
+					projection.Port = port
+				}
+			}
+			break
 		}
-		break
+		result.Processes = append(result.Processes, projection)
 	}
 	return protocol.NewResult(requestID, result)
 }

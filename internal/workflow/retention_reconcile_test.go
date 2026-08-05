@@ -111,7 +111,7 @@ func TestReconcileAndDeployUseIdenticalCreateArgv(t *testing.T) {
 	t.Cleanup(func() { restoreWorkflowHooks(oldHooks) })
 	FindManaged = func(string) ([]shipruntime.ManagedContainer, error) { return nil, nil }
 	ObservedPort = func(string, int) (int, error) { return 18080, nil }
-	ReadinessGate = func(records.Version, string, int) error { return nil }
+	ReadinessGate = func(records.Version, string, string, int) error { return nil }
 	oldPodman := shipruntime.PodmanRun
 	t.Cleanup(func() { shipruntime.PodmanRun = oldPodman })
 	var createArgv [][]string
@@ -128,7 +128,7 @@ func TestReconcileAndDeployUseIdenticalCreateArgv(t *testing.T) {
 	}
 	deployArgv := createArgv[0]
 	createArgv = nil
-	if _, err := createProcessContainer(v); err != nil {
+	if _, err := CreateProcessContainer(v, v.Processes[0].Name); err != nil {
 		t.Fatal(err)
 	}
 	if len(createArgv) != 1 || !reflect.DeepEqual(deployArgv, createArgv[0]) {
@@ -160,7 +160,7 @@ func TestReconcileFailsClosedForMissingVersionAndContinuesOtherApps(t *testing.T
 	}
 	RemoveExecution = func(name string) error { removed = append(removed, name); return nil }
 	ObservedPort = func(string, int) (int, error) { return 18080, nil }
-	ReadinessGate = func(records.Version, string, int) error { return nil }
+	ReadinessGate = func(records.Version, string, string, int) error { return nil }
 	CompileProjection = func([]edge.AppInput) ([]byte, error) { return []byte(`{"ok":true}`), nil }
 	ActivateProjection = func(string, []byte) error { return nil }
 
@@ -187,9 +187,9 @@ func TestReconcileRecreatesMissingCurrentAndKeepsUnhealthyRouteObserved(t *testi
 	CreateProcessContainer = func(records.Version, string) (string, error) { created = "recreated"; return created, nil }
 	ImageExists = func(string) bool { return true }
 	ObservedPort = func(string, int) (int, error) { return 18081, nil }
-	ReadinessGate = func(records.Version, string, int) error { return errors.New("health endpoint failed") }
+	ReadinessGate = func(records.Version, string, string, int) error { return errors.New("health endpoint failed") }
 	CompileProjection = func(inputs []edge.AppInput) ([]byte, error) {
-		if len(inputs) != 1 || inputs[0].ProcessPorts[v.Process.Name] != 18081 || len(inputs[0].Routes) == 0 {
+		if len(inputs) != 1 || inputs[0].ProcessPorts[v.Processes[0].Name] != 18081 || len(inputs[0].Routes) == 0 {
 			t.Fatalf("unhealthy current was not projected from observed port: %#v", inputs)
 		}
 		return []byte(`{"ok":true}`), nil
@@ -254,7 +254,7 @@ func TestReconcilePresentCurrentImageRemovesDeadContainerAndRecreates(t *testing
 	RemoveExecution = func(name string) error { removed = append(removed, name); return nil }
 	CreateProcessContainer = func(records.Version, string) (string, error) { created = true; return "new", nil }
 	ObservedPort = func(string, int) (int, error) { return 18080, nil }
-	ReadinessGate = func(records.Version, string, int) error { return nil }
+	ReadinessGate = func(records.Version, string, string, int) error { return nil }
 	CompileProjection = func([]edge.AppInput) ([]byte, error) { return []byte(`{"ok":true}`), nil }
 	ActivateProjection = func(string, []byte) error { return nil }
 
@@ -294,7 +294,7 @@ func TestReconcileRemovesBrokenWarmParentButKeepsHealthyParent(t *testing.T) {
 		return nil
 	}
 	ObservedPort = func(string, int) (int, error) { return 18080, nil }
-	ReadinessGate = func(records.Version, string, int) error { return nil }
+	ReadinessGate = func(records.Version, string, string, int) error { return nil }
 	CompileProjection = func([]edge.AppInput) ([]byte, error) { return []byte(`{"ok":true}`), nil }
 	ActivateProjection = func(string, []byte) error { return nil }
 
@@ -337,7 +337,7 @@ func TestReconcileRemovesBrokenCurrentAndRecreatesInOnePass(t *testing.T) {
 		return "recreated", nil
 	}
 	ObservedPort = func(string, int) (int, error) { return 18080, nil }
-	ReadinessGate = func(records.Version, string, int) error { return nil }
+	ReadinessGate = func(records.Version, string, string, int) error { return nil }
 	CompileProjection = func([]edge.AppInput) ([]byte, error) { return []byte(`{"ok":true}`), nil }
 	ActivateProjection = func(string, []byte) error { return nil }
 
@@ -361,7 +361,7 @@ func TestReconcileNeverRemovesImagesOrVersions(t *testing.T) {
 	}
 	ImageExists = func(string) bool { return true }
 	ObservedPort = func(string, int) (int, error) { return 18080, nil }
-	ReadinessGate = func(records.Version, string, int) error { return nil }
+	ReadinessGate = func(records.Version, string, string, int) error { return nil }
 	CompileProjection = func([]edge.AppInput) ([]byte, error) { return []byte(`{"ok":true}`), nil }
 	ActivateProjection = func(string, []byte) error { return nil }
 	rmiCalls := 0
@@ -398,7 +398,7 @@ func TestReconcileSkipsEdgeWhenCaddySocketIsAbsent(t *testing.T) {
 		return []shipruntime.ManagedContainer{managedFor(v, "current")}, nil
 	}
 	ObservedPort = func(string, int) (int, error) { return 18080, nil }
-	ReadinessGate = func(records.Version, string, int) error { return nil }
+	ReadinessGate = func(records.Version, string, string, int) error { return nil }
 	CompileProjection = edge.CompileProjection
 	ActivateProjection = edge.Activate
 
@@ -423,7 +423,7 @@ func TestReconcileFailsWhenCaddyRejectsConfig(t *testing.T) {
 		return []shipruntime.ManagedContainer{managedFor(v, "current")}, nil
 	}
 	ObservedPort = func(string, int) (int, error) { return 18080, nil }
-	ReadinessGate = func(records.Version, string, int) error { return nil }
+	ReadinessGate = func(records.Version, string, string, int) error { return nil }
 	CompileProjection = func([]edge.AppInput) ([]byte, error) { return []byte(`{"ok":true}`), nil }
 	ActivateProjection = func(string, []byte) error {
 		return &edge.ActivationError{StatusCode: 400, BodyTail: "invalid config"}
@@ -447,7 +447,7 @@ func TestDeployRetentionWarningRunsAfterWatchWithoutFailing(t *testing.T) {
 		return "candidate", nil
 	}
 	ObservedPort = func(string, int) (int, error) { return 18080, nil }
-	ReadinessGate = func(records.Version, string, int) error { events = append(events, "ready"); return nil }
+	ReadinessGate = func(records.Version, string, string, int) error { events = append(events, "ready"); return nil }
 	CompileProjection = func([]edge.AppInput) ([]byte, error) {
 		events = append(events, "compile")
 		return []byte(`{"ok":true}`), nil
@@ -480,7 +480,7 @@ func testVersion(t *testing.T, root, id, digest string) records.Version {
 
 func testVersionWithDigest(t *testing.T, root, id, digest string) records.Version {
 	t.Helper()
-	v := records.Version{Schema: 1, ID: id, App: "a_shop", CreatedAt: protocol.NewTimestamp(time.Now().UTC()), Actor: "m_alice", Sponsor: "m_alice", SourceTree: strings.Repeat("a", 40), ClientVersion: "test", ImageDigest: digest, Process: records.Process{Name: "web", CommandForm: "none", Port: 8080}, Routes: []records.Route{{Name: "web", Host: "shop.box.example", Path: "/", Process: "web"}}, Vars: map[string]string{}}
+	v := records.Version{Schema: 1, ID: id, App: "a_shop", CreatedAt: protocol.NewTimestamp(time.Now().UTC()), Actor: "m_alice", Sponsor: "m_alice", SourceTree: strings.Repeat("a", 40), ClientVersion: "test", ImageDigest: digest, Processes: []records.Process{{Name: "web", CommandForm: "none", Port: 8080}}, Routes: []records.Route{{Name: "web", Host: "shop.box.example", Path: "/", Process: "web"}}, Vars: map[string]string{}}
 	var err error
 	v.SpecDigest, err = records.VersionSpecDigest(v)
 	if err != nil {
@@ -508,7 +508,7 @@ func testDeployment(t *testing.T, root, id, version, parent string, created time
 
 func managedFor(v records.Version, name string) shipruntime.ManagedContainer {
 	return shipruntime.ManagedContainer{ID: name, Name: name, Running: true, Labels: map[string]string{
-		"ship.managed": "true", "ship.app": v.App, "ship.version": v.ID, "ship.process": v.Process.Name, "ship.spec": v.SpecDigest,
+		"ship.managed": "true", "ship.app": v.App, "ship.version": v.ID, "ship.process": v.Processes[0].Name, "ship.spec": v.SpecDigest,
 	}}
 }
 

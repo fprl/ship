@@ -134,12 +134,14 @@ func runDeployment(root string, op records.OperationRequest, reason string) (rec
 			currentVersion = currentDeployment.Version
 		}
 		candidateKept := false
-		container, cleanupCandidate, err := candidate(v, currentVersion)
-		if cleanupCandidate && container != "" {
+		containers, cleanupCandidate, err := candidate(v, currentVersion)
+		if cleanupCandidate {
 			defer func() {
 				if !candidateKept {
-					if removeErr := RemoveExecution(container); removeErr != nil {
-						log.Printf("ship deploy: candidate cleanup failed container=%s error=%v", container, removeErr)
+					for _, container := range containers {
+						if removeErr := RemoveExecution(container); removeErr != nil {
+							log.Printf("ship deploy: candidate cleanup failed container=%s error=%v", container, removeErr)
+						}
 					}
 				}
 			}()
@@ -198,49 +200,83 @@ func rollbackTarget(root, appID string) (currentDeployment, versionID string, er
 	return currentDeployment, versionID, nil
 }
 
-func candidate(v records.Version, currentVersion string) (string, bool, error) {
+func candidate(v records.Version, currentVersion string) ([]string, bool, error) {
 	managed, err := FindManaged(v.App)
 	if err != nil {
-		return "", false, err
+		return nil, false, err
 	}
-	for _, item := range managed {
-		if item.Running && exactIdentity(item, v) {
+	routed := routedProcesses(v)
+	if len(routed) == 0 {
+		return nil, false, errors.New("Version has no routed process")
+	}
+	containers := make([]string, 0, len(routed))
+	created := false
+	for _, process := range routed {
+		found := false
+		for _, item := range managed {
+			if !item.Running || !exactIdentity(item, v, process.Name) {
+				continue
+			}
 			name := item.ID
 			if name == "" {
 				name = item.Name
 			}
-			port, err := ObservedPort(name, v.Process.Port)
+			port, err := ObservedPort(name, process.Port)
 			if err != nil {
-				return name, currentVersion != v.ID, err
+				return containers, currentVersion != v.ID, err
 			}
-			if err := ReadinessGate(v, name, port); err != nil {
-				return name, currentVersion != v.ID, err
+			if err := ReadinessGate(v, process.Name, name, port); err != nil {
+				return containers, currentVersion != v.ID, err
 			}
-			return name, false, nil
+			containers = append(containers, name)
+			found = true
+			break
+		}
+		if found {
+			continue
+		}
+		name, err := CreateProcessContainer(v, process.Name)
+		if err != nil {
+			return containers, true, err
+		}
+		created = true
+		containers = append(containers, name)
+		port, err := ObservedPort(name, process.Port)
+		if err != nil {
+			return containers, true, err
+		}
+		if err := ReadinessGate(v, process.Name, name, port); err != nil {
+			return containers, true, err
 		}
 	}
-	name, err := createProcessContainer(v)
-	if err != nil {
-		return "", true, err
-	}
-	port, err := ObservedPort(name, v.Process.Port)
-	if err != nil {
-		return name, true, err
-	}
-	if err := ReadinessGate(v, name, port); err != nil {
-		return name, true, err
-	}
-	return name, true, nil
+	return containers, created || currentVersion != v.ID, nil
 }
 
-// createProcessContainer is the one workflow path used by both deployment
-// candidates and reconcile repairs. The runtime function owns Podman argv.
-func createProcessContainer(v records.Version) (string, error) {
-	return CreateProcessContainer(v, v.Process.Name)
+func exactIdentity(item runtime.ManagedContainer, v records.Version, processName string) bool {
+	return item.Labels["ship.managed"] == "true" && item.Labels["ship.app"] == v.App && item.Labels["ship.version"] == v.ID && item.Labels["ship.process"] == processName && item.Labels["ship.spec"] == v.SpecDigest
 }
 
-func exactIdentity(item runtime.ManagedContainer, v records.Version) bool {
-	return item.Labels["ship.managed"] == "true" && item.Labels["ship.app"] == v.App && item.Labels["ship.version"] == v.ID && item.Labels["ship.process"] == v.Process.Name && item.Labels["ship.spec"] == v.SpecDigest
+func routedProcesses(v records.Version) []records.Process {
+	routed := make(map[string]bool, len(v.Routes))
+	for _, route := range v.Routes {
+		routed[route.Process] = true
+	}
+	processes := make([]records.Process, 0, len(routed))
+	for _, process := range v.Processes {
+		if routed[process.Name] {
+			processes = append(processes, process)
+		}
+	}
+	return processes
+}
+
+func anyProcessIdentity(item runtime.ManagedContainer, v records.Version) bool {
+	for _, process := range routedProcesses(v) {
+		if exactIdentity(item, v, process.Name) {
+			return true
+		}
+	}
+	return false
 }
 
 func activateAll(root, socket string) error {
@@ -277,23 +313,31 @@ func activateAll(root, socket string) error {
 				log.Printf("ship deploy: degraded App=%s, managed executions could not be discovered: %v", app.ID, findErr)
 				continue
 			}
-			found := false
-			for _, item := range managed {
-				if !item.Running || !exactIdentity(item, v) {
-					continue
-				}
-				name := item.ID
-				if name == "" {
-					name = item.Name
-				}
-				port, portErr := ObservedPort(name, v.Process.Port)
-				if portErr != nil {
-					log.Printf("ship deploy: degraded App=%s Version=%s, port observation failed: %v", app.ID, v.ID, portErr)
+			found := true
+			for _, process := range routedProcesses(v) {
+				processFound := false
+				for _, item := range managed {
+					if !item.Running || !exactIdentity(item, v, process.Name) {
+						continue
+					}
+					name := item.ID
+					if name == "" {
+						name = item.Name
+					}
+					port, portErr := ObservedPort(name, process.Port)
+					if portErr != nil {
+						log.Printf("ship deploy: degraded App=%s Version=%s process=%s, port observation failed: %v", app.ID, v.ID, process.Name, portErr)
+						found = false
+						break
+					}
+					input.ProcessPorts[process.Name] = port
+					processFound = true
 					break
 				}
-				input.ProcessPorts[v.Process.Name] = port
-				found = true
-				break
+				if !processFound {
+					found = false
+					break
+				}
 			}
 			if !found {
 				log.Printf("ship deploy: degraded App=%s Version=%s, current routed container is absent or dead", app.ID, v.ID)

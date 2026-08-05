@@ -268,8 +268,13 @@ func renderVersionList(w io.Writer, result protocol.VersionListResult) error {
 
 func renderVersionInspect(w io.Writer, result protocol.VersionInspectResult) error {
 	v := result.Version
-	if _, err := fmt.Fprintf(w, "id: %s\napp: %s\ncreated_at: %s\nactor: %s\nsponsor: %s\nmessage: %s\nsource_tree: %s\nclient_version: %s\nimage_digest: %s\nspec_digest: %s\nprocess: name=%s command_form=%s port=%d\n", v.ID, v.App, v.CreatedAt.Format(time.RFC3339Nano), v.Actor, v.Sponsor, v.Message, v.SourceTree, v.ClientVersion, v.ImageDigest, v.SpecDigest, v.Process.Name, v.Process.CommandForm, v.Process.Port); err != nil {
+	if _, err := fmt.Fprintf(w, "id: %s\napp: %s\ncreated_at: %s\nactor: %s\nsponsor: %s\nmessage: %s\nsource_tree: %s\nclient_version: %s\nimage_digest: %s\nspec_digest: %s\n", v.ID, v.App, v.CreatedAt.Format(time.RFC3339Nano), v.Actor, v.Sponsor, v.Message, v.SourceTree, v.ClientVersion, v.ImageDigest, v.SpecDigest); err != nil {
 		return err
+	}
+	for _, process := range v.Processes {
+		if _, err := fmt.Fprintf(w, "process: name=%s command_form=%s port=%d\n", process.Name, process.CommandForm, process.Port); err != nil {
+			return err
+		}
 	}
 	for _, route := range v.Routes {
 		if _, err := fmt.Fprintf(w, "route: %s host=%s path=%s process=%s\n", route.Name, route.Host, route.Path, route.Process); err != nil {
@@ -318,7 +323,15 @@ func renderAppInspect(w io.Writer, result protocol.AppInspectResult) error {
 	if err := renderApp(w, result.AppRecordResult); err != nil {
 		return err
 	}
-	_, err := fmt.Fprintf(w, "current: deployment=%s version=%s\nruntime: container=%s running=%t port=%d\nroute: host=%s\n", result.Current.Deployment, result.Current.Version, result.Runtime.Container, result.Runtime.Running, result.Runtime.Port, result.Route.Host)
+	if _, err := fmt.Fprintf(w, "current: deployment=%s version=%s\n", result.Current.Deployment, result.Current.Version); err != nil {
+		return err
+	}
+	for _, process := range result.Processes {
+		if _, err := fmt.Fprintf(w, "process: name=%s container=%s running=%t port=%d\n", process.Name, process.Container, process.Running, process.Port); err != nil {
+			return err
+		}
+	}
+	_, err := fmt.Fprintf(w, "route: host=%s\n", result.Route.Host)
 	return err
 }
 

@@ -34,7 +34,7 @@ func TestDeployOrdersReadinessBeforeCommitAndActivationAfterPointer(t *testing.T
 		return "candidate", nil
 	}
 	ObservedPort = func(string, int) (int, error) { return 18080, nil }
-	ReadinessGate = func(records.Version, string, int) error {
+	ReadinessGate = func(records.Version, string, string, int) error {
 		if _, err := os.Stat(filepath.Join(root, "apps", "a_shop", "deployments", "d_2.json")); err == nil {
 			t.Fatal("readiness ran after Deployment publication")
 		}
@@ -88,7 +88,7 @@ func TestDeployCandidateFailureLeavesCurrentAndRemovesCandidateOnly(t *testing.T
 	FindManaged = func(string) ([]shipruntime.ManagedContainer, error) { return nil, nil }
 	CreateProcessContainer = func(records.Version, string) (string, error) { return "candidate", nil }
 	ObservedPort = func(string, int) (int, error) { return 18080, nil }
-	ReadinessGate = func(records.Version, string, int) error { return errors.New("unhealthy") }
+	ReadinessGate = func(records.Version, string, string, int) error { return errors.New("unhealthy") }
 	removed := ""
 	RemoveExecution = func(name string) error { removed = name; return nil }
 
@@ -118,7 +118,7 @@ func TestDeployActivationFailureLeavesNewCurrentAndSkipsCreationOnExactReuse(t *
 	old := saveWorkflowHooks()
 	t.Cleanup(func() { restoreWorkflowHooks(old) })
 	exact := shipruntime.ManagedContainer{ID: "reused", Running: true, Labels: map[string]string{
-		"ship.managed": "true", "ship.app": v.App, "ship.version": v.ID, "ship.process": v.Process.Name, "ship.spec": v.SpecDigest,
+		"ship.managed": "true", "ship.app": v.App, "ship.version": v.ID, "ship.process": v.Processes[0].Name, "ship.spec": v.SpecDigest,
 	}}
 	FindManaged = func(string) ([]shipruntime.ManagedContainer, error) {
 		return []shipruntime.ManagedContainer{exact}, nil
@@ -126,7 +126,7 @@ func TestDeployActivationFailureLeavesNewCurrentAndSkipsCreationOnExactReuse(t *
 	created := false
 	CreateProcessContainer = func(records.Version, string) (string, error) { created = true; return "created", nil }
 	ObservedPort = func(string, int) (int, error) { return 18080, nil }
-	ReadinessGate = func(records.Version, string, int) error { return nil }
+	ReadinessGate = func(records.Version, string, string, int) error { return nil }
 	CompileProjection = func([]edge.AppInput) ([]byte, error) { return []byte(`{"ok":true}`), nil }
 	ActivateProjection = func(string, []byte) error { return errors.New("caddy rejected projection") }
 
@@ -164,7 +164,7 @@ func TestRollbackReusesWarmParentAndPublishesFreshDeployment(t *testing.T) {
 	old := saveWorkflowHooks()
 	t.Cleanup(func() { restoreWorkflowHooks(old) })
 	exact := shipruntime.ManagedContainer{ID: "warm-parent", Running: true, Labels: map[string]string{
-		"ship.managed": "true", "ship.app": v.App, "ship.version": v.ID, "ship.process": v.Process.Name, "ship.spec": v.SpecDigest,
+		"ship.managed": "true", "ship.app": v.App, "ship.version": v.ID, "ship.process": v.Processes[0].Name, "ship.spec": v.SpecDigest,
 	}}
 	FindManaged = func(string) ([]shipruntime.ManagedContainer, error) {
 		return []shipruntime.ManagedContainer{exact}, nil
@@ -175,7 +175,7 @@ func TestRollbackReusesWarmParentAndPublishesFreshDeployment(t *testing.T) {
 		return "unexpected", nil
 	}
 	ObservedPort = func(string, int) (int, error) { return 18080, nil }
-	ReadinessGate = func(records.Version, string, int) error { return nil }
+	ReadinessGate = func(records.Version, string, string, int) error { return nil }
 	CompileProjection = func([]edge.AppInput) ([]byte, error) { return []byte(`{"ok":true}`), nil }
 	ActivateProjection = func(string, []byte) error { return nil }
 	WatchServing = func(string) error { return nil }
@@ -263,7 +263,7 @@ func TestWatchServingRejects308Redirect(t *testing.T) {
 type workflowHooks struct {
 	create   func(records.Version, string) (string, error)
 	port     func(string, int) (int, error)
-	ready    func(records.Version, string, int) error
+	ready    func(records.Version, string, string, int) error
 	image    func(string) bool
 	remove   func(string) error
 	inspect  func(string) bool
@@ -293,7 +293,7 @@ func deployFixture(t *testing.T, withParent bool) (string, records.Version, reco
 	if err := records.CreateApp(root, records.App{Schema: 1, ID: "a_shop", Name: "shop", CreatedAt: now, Creator: "m_alice", Sponsor: "m_alice"}); err != nil {
 		t.Fatal(err)
 	}
-	v := records.Version{Schema: 1, ID: "v_2", App: "a_shop", CreatedAt: now, Actor: "m_alice", Sponsor: "m_alice", SourceTree: strings.Repeat("a", 40), ClientVersion: "test", ImageDigest: "sha256:" + strings.Repeat("b", 64), Process: records.Process{Name: "web", CommandForm: "none", Port: 8080}, Routes: []records.Route{{Name: "web", Host: "shop.box.example", Path: "/", Process: "web"}}, Vars: map[string]string{}}
+	v := records.Version{Schema: 1, ID: "v_2", App: "a_shop", CreatedAt: now, Actor: "m_alice", Sponsor: "m_alice", SourceTree: strings.Repeat("a", 40), ClientVersion: "test", ImageDigest: "sha256:" + strings.Repeat("b", 64), Processes: []records.Process{{Name: "web", CommandForm: "none", Port: 8080}}, Routes: []records.Route{{Name: "web", Host: "shop.box.example", Path: "/", Process: "web"}}, Vars: map[string]string{}}
 	var err error
 	v.SpecDigest, err = records.VersionSpecDigest(v)
 	if err != nil {

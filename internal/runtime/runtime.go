@@ -86,8 +86,18 @@ func ContainerName(v records.Version, processName string) string {
 
 // CreateProcessContainer creates and starts a fresh managed execution.
 func CreateProcessContainer(v records.Version, processName string) (string, error) {
-	if processName == "" || processName != v.Process.Name {
-		return "", errors.New("process name does not match Version")
+	if processName == "" {
+		return "", errors.New("process name is required")
+	}
+	var process *records.Process
+	for i := range v.Processes {
+		if v.Processes[i].Name == processName {
+			process = &v.Processes[i]
+			break
+		}
+	}
+	if process == nil {
+		return "", fmt.Errorf("process %q is not present in Version", processName)
 	}
 	digest, err := NormalizeImageDigest(v.ImageDigest)
 	if err != nil {
@@ -110,28 +120,30 @@ func CreateProcessContainer(v records.Version, processName string) (string, erro
 		args = append(args, "--env", key+"="+v.Vars[key])
 	}
 	args = append(args, "--userns=auto")
-	if v.Process.Limits != nil {
-		if v.Process.Limits.Memory != "" {
-			args = append(args, "--memory", v.Process.Limits.Memory)
+	if process.Limits != nil {
+		if process.Limits.Memory != "" {
+			args = append(args, "--memory", process.Limits.Memory)
 		}
-		if v.Process.Limits.CPU > 0 {
-			args = append(args, "--cpus", strconv.FormatFloat(v.Process.Limits.CPU, 'f', -1, 64))
+		if process.Limits.CPU > 0 {
+			args = append(args, "--cpus", strconv.FormatFloat(process.Limits.CPU, 'f', -1, 64))
 		}
 	}
-	args = append(args, "-p", fmt.Sprintf("127.0.0.1::%d", v.Process.Port),
-		"--restart", "always", digest)
-	switch v.Process.CommandForm {
+	if process.Port > 0 {
+		args = append(args, "-p", fmt.Sprintf("127.0.0.1::%d", process.Port))
+	}
+	args = append(args, "--restart", "always", digest)
+	switch process.CommandForm {
 	case "none":
 	case "shell":
-		args = append(args, "--", "/bin/sh", "-c", v.Process.Shell)
+		args = append(args, "--", "/bin/sh", "-c", process.Shell)
 	case "exec":
-		if len(v.Process.Exec) == 0 {
+		if len(process.Exec) == 0 {
 			return "", errors.New("exec command is empty")
 		}
 		args = append(args, "--")
-		args = append(args, v.Process.Exec...)
+		args = append(args, process.Exec...)
 	default:
-		return "", fmt.Errorf("unsupported command form %q", v.Process.CommandForm)
+		return "", fmt.Errorf("unsupported command form %q", process.CommandForm)
 	}
 	out, err := PodmanRun(context.Background(), args...)
 	if err != nil {
@@ -183,11 +195,21 @@ func ObservedPort(containerNameOrID string, guestPort int) (int, error) {
 
 // ReadinessGate waits for HTTP success or for a no-healthcheck container to
 // remain running through the bounded stability window.
-func ReadinessGate(v records.Version, containerID string, observedPort int) error {
-	if v.Process.HealthcheckHTTP == "" {
+func ReadinessGate(v records.Version, processName, containerID string, observedPort int) error {
+	var process *records.Process
+	for i := range v.Processes {
+		if v.Processes[i].Name == processName {
+			process = &v.Processes[i]
+			break
+		}
+	}
+	if process == nil {
+		return fmt.Errorf("process %q is not present in Version", processName)
+	}
+	if process.HealthcheckHTTP == "" {
 		return stableRunning(containerID)
 	}
-	path := v.Process.HealthcheckHTTP
+	path := process.HealthcheckHTTP
 	if !strings.HasPrefix(path, "/") {
 		path = "/" + path
 	}

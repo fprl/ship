@@ -99,7 +99,8 @@ type AppInspectCurrent struct {
 	Version    string `json:"version"`
 }
 
-type AppInspectRuntime struct {
+type AppInspectProcess struct {
+	Name      string `json:"name"`
 	Container string `json:"container"`
 	Running   bool   `json:"running"`
 	Port      int    `json:"port"`
@@ -111,9 +112,9 @@ type AppInspectRoute struct {
 
 type AppInspectResult struct {
 	AppRecordResult
-	Current AppInspectCurrent `json:"current"`
-	Runtime AppInspectRuntime `json:"runtime"`
-	Route   AppInspectRoute   `json:"route"`
+	Current   AppInspectCurrent   `json:"current"`
+	Processes []AppInspectProcess `json:"processes"`
+	Route     AppInspectRoute     `json:"route"`
 }
 
 type VersionSummary struct {
@@ -154,7 +155,7 @@ type VersionProjection struct {
 	SourceTree    string            `json:"source_tree"`
 	ClientVersion string            `json:"client_version"`
 	ImageDigest   string            `json:"image_digest"`
-	Process       VersionProcess    `json:"process"`
+	Processes     []VersionProcess  `json:"processes"`
 	Routes        []VersionRoute    `json:"routes"`
 	Vars          map[string]string `json:"vars"`
 	SpecDigest    string            `json:"spec_digest"`

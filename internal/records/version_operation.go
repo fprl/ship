@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -30,15 +31,21 @@ type ProcessLimits struct {
 	CPU    float64 `json:"cpu,omitempty"`
 }
 
-// Process is the resolved, single process definition in a Version.
 type Process struct {
 	Name            string         `json:"name"`
 	CommandForm     string         `json:"command_form"`
 	Shell           string         `json:"shell,omitempty"`
 	Exec            []string       `json:"exec,omitempty"`
-	Port            int            `json:"port"`
+	Port            int            `json:"port,omitempty"`
 	Limits          *ProcessLimits `json:"limits,omitempty"`
 	HealthcheckHTTP string         `json:"healthcheck_http,omitempty"`
+}
+
+type ExecutionSpec struct {
+	ImageDigest string            `json:"image_digest"`
+	Processes   []Process         `json:"processes"`
+	Routes      []Route           `json:"routes"`
+	Vars        map[string]string `json:"vars"`
 }
 
 type Route struct {
@@ -59,21 +66,31 @@ type Version struct {
 	SourceTree    string             `json:"source_tree"`
 	ClientVersion string             `json:"client_version"`
 	ImageDigest   string             `json:"image_digest"`
-	Process       Process            `json:"process"`
+	Processes     []Process          `json:"processes"`
 	Routes        []Route            `json:"routes"`
 	Vars          map[string]string  `json:"vars"`
 	SpecDigest    string             `json:"spec_digest"`
 }
 
-// specDigest covers exactly image_digest, process, routes, and vars. JSON's
-// deterministic struct encoding and sorted map-key encoding make this stable.
+// VersionSpecDigest covers exactly the execution specification. The copied
+// slices are sorted so equivalent process and route orderings hash identically.
 func VersionSpecDigest(v Version) (string, error) {
-	value := struct {
-		ImageDigest string            `json:"image_digest"`
-		Process     Process           `json:"process"`
-		Routes      []Route           `json:"routes"`
-		Vars        map[string]string `json:"vars"`
-	}{v.ImageDigest, v.Process, v.Routes, v.Vars}
+	processes := append([]Process(nil), v.Processes...)
+	sort.SliceStable(processes, func(i, j int) bool { return processes[i].Name < processes[j].Name })
+	routes := append([]Route(nil), v.Routes...)
+	sort.SliceStable(routes, func(i, j int) bool {
+		if routes[i].Name != routes[j].Name {
+			return routes[i].Name < routes[j].Name
+		}
+		if routes[i].Host != routes[j].Host {
+			return routes[i].Host < routes[j].Host
+		}
+		if routes[i].Path != routes[j].Path {
+			return routes[i].Path < routes[j].Path
+		}
+		return routes[i].Process < routes[j].Process
+	})
+	value := ExecutionSpec{ImageDigest: v.ImageDigest, Processes: processes, Routes: routes, Vars: v.Vars}
 	b, err := encodeRecord(value)
 	if err != nil {
 		return "", err
@@ -101,30 +118,50 @@ func validateVersion(v Version) error {
 	if !objectIDPattern.MatchString(v.SourceTree) || !digestPattern.MatchString(v.ImageDigest) || v.ClientVersion == "" {
 		return errors.New("invalid Version provenance or image digest")
 	}
-	if v.Process.Name == "" || v.Process.Port < 1 || v.Process.Port > 65535 {
-		return errors.New("invalid process")
+	if len(v.Processes) == 0 {
+		return errors.New("Version requires a process")
 	}
-	switch v.Process.CommandForm {
-	case "none":
-		if v.Process.Shell != "" || len(v.Process.Exec) != 0 {
-			return errors.New("none command must have no command")
+	processNames := make(map[string]bool, len(v.Processes))
+	for i, process := range v.Processes {
+		if process.Name == "" || processNames[process.Name] {
+			return errors.New("invalid or duplicate process name")
 		}
-	case "shell":
-		if v.Process.Shell == "" || len(v.Process.Exec) != 0 {
-			return errors.New("invalid shell command")
+		if i > 0 && v.Processes[i-1].Name >= process.Name {
+			return errors.New("processes must be sorted by name")
 		}
-	case "exec":
-		if len(v.Process.Exec) == 0 || v.Process.Shell != "" {
-			return errors.New("invalid exec command")
+		processNames[process.Name] = true
+		routed := false
+		for _, route := range v.Routes {
+			if route.Process == process.Name {
+				routed = true
+				break
+			}
 		}
-	default:
-		return errors.New("command_form must be none, shell, or exec")
+		if (routed && (process.Port < 1 || process.Port > 65535)) || (!routed && process.Port != 0 && (process.Port < 1 || process.Port > 65535)) {
+			return errors.New("invalid routed process port")
+		}
+		switch process.CommandForm {
+		case "none":
+			if process.Shell != "" || len(process.Exec) != 0 {
+				return errors.New("none command must have no command")
+			}
+		case "shell":
+			if process.Shell == "" || len(process.Exec) != 0 {
+				return errors.New("invalid shell command")
+			}
+		case "exec":
+			if len(process.Exec) == 0 || process.Shell != "" {
+				return errors.New("invalid exec command")
+			}
+		default:
+			return errors.New("command_form must be none, shell, or exec")
+		}
 	}
 	if len(v.Routes) == 0 {
 		return errors.New("Version requires a route")
 	}
 	for _, r := range v.Routes {
-		if r.Name == "" || r.Host == "" || r.Path == "" || r.Process != v.Process.Name {
+		if r.Name == "" || r.Host == "" || r.Path == "" || !processNames[r.Process] {
 			return errors.New("invalid Version route")
 		}
 	}

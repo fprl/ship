@@ -185,13 +185,13 @@ func TestHistoryArgsAndResultsStrictRoundTrip(t *testing.T) {
 
 func TestExtendedAppInspectAndDeploymentResultAreTyped(t *testing.T) {
 	created := NewTimestamp(time.Date(2026, 8, 4, 12, 0, 0, 1, time.UTC))
-	result, _ := json.Marshal(AppInspectResult{AppRecordResult: AppRecordResult{ID: "a_demo", Name: "demo", CreatedAt: created, Creator: "m_owner", Sponsor: "m_owner"}, Current: AppInspectCurrent{Deployment: "d_1", Version: "v_1"}, Runtime: AppInspectRuntime{Container: "ctr", Running: true, Port: 18080}, Route: AppInspectRoute{Host: "demo.box.example"}})
+	result, _ := json.Marshal(AppInspectResult{AppRecordResult: AppRecordResult{ID: "a_demo", Name: "demo", CreatedAt: created, Creator: "m_owner", Sponsor: "m_owner"}, Current: AppInspectCurrent{Deployment: "d_1", Version: "v_1"}, Processes: []AppInspectProcess{{Name: "web", Container: "ctr", Running: true, Port: 18080}}, Route: AppInspectRoute{Host: "demo.box.example"}})
 	value, err := DecodeResult("app.inspect", result)
 	if err != nil {
 		t.Fatal(err)
 	}
 	inspect, ok := value.(AppInspectResult)
-	if !ok || inspect.Current.Deployment != "d_1" || inspect.Runtime.Port != 18080 || inspect.Route.Host == "" {
+	if !ok || inspect.Current.Deployment != "d_1" || len(inspect.Processes) != 1 || inspect.Processes[0].Port != 18080 || inspect.Route.Host == "" {
 		t.Fatalf("inspect result = %#v", value)
 	}
 	operationJSON, _ := json.Marshal(OperationInspectResult{Operation: "op_test", Action: "deploy", DeploymentID: "d_2", VersionID: "v_2"})

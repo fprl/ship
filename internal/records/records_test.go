@@ -15,7 +15,7 @@ import (
 )
 
 func testVersion() Version {
-	v := Version{Schema: 1, ID: "v_1", App: "a_shop", CreatedAt: protocol.NewTimestamp(testTime()), Actor: "m_alice", Sponsor: "m_alice", SourceTree: "0123456789012345678901234567890123456789", ClientVersion: "ship/test", ImageDigest: "sha256:" + hex.EncodeToString(make([]byte, 32)), Process: Process{Name: "web", CommandForm: "shell", Shell: "./start", Port: 8080}, Routes: []Route{{Name: "default", Host: "shop.example.com", Path: "/", Process: "web"}}, Vars: map[string]string{"B": "2", "A": "1"}}
+	v := Version{Schema: 1, ID: "v_1", App: "a_shop", CreatedAt: protocol.NewTimestamp(testTime()), Actor: "m_alice", Sponsor: "m_alice", SourceTree: "0123456789012345678901234567890123456789", ClientVersion: "ship/test", ImageDigest: "sha256:" + hex.EncodeToString(make([]byte, 32)), Processes: []Process{{Name: "web", CommandForm: "shell", Shell: "./start", Port: 8080}}, Routes: []Route{{Name: "default", Host: "shop.example.com", Path: "/", Process: "web"}}, Vars: map[string]string{"B": "2", "A": "1"}}
 	v.SpecDigest, _ = VersionSpecDigest(v)
 	return v
 }
@@ -190,13 +190,54 @@ func TestVersionRoundTripDigestAndImmutableAllocation(t *testing.T) {
 		t.Fatalf("replacement error = %v", err)
 	}
 	changed := v
-	changed.Process.Port = 8081
+	changed.Processes = append([]Process(nil), v.Processes...)
+	changed.Processes[0].Port = 8081
 	d, err := VersionSpecDigest(changed)
 	if err != nil || d == v.SpecDigest {
 		t.Fatalf("changed digest = %q, %v", d, err)
 	}
 	if d2, _ := VersionSpecDigest(v); d2 != v.SpecDigest {
 		t.Fatalf("digest is not stable")
+	}
+}
+
+func TestVersionSpecDigestCanonicalizesExecutionInputs(t *testing.T) {
+	base := testVersion()
+	if same, err := VersionSpecDigest(base); err != nil || same != base.SpecDigest {
+		t.Fatalf("same spec digest = %q, %v", same, err)
+	}
+	withSecond := base
+	withSecond.Processes = append(append([]Process(nil), base.Processes...), Process{Name: "api", CommandForm: "none", Port: 9090})
+	withSecond.Routes = append(append([]Route(nil), base.Routes...), Route{Name: "api", Host: "shop.example.com", Path: "/api", Process: "api"})
+	secondDigest, err := VersionSpecDigest(withSecond)
+	if err != nil || secondDigest == base.SpecDigest {
+		t.Fatalf("adding a process did not change digest: %q, %v", secondDigest, err)
+	}
+	reordered := withSecond
+	reordered.Processes = []Process{withSecond.Processes[1], withSecond.Processes[0]}
+	reordered.Routes = []Route{withSecond.Routes[1], withSecond.Routes[0]}
+	reordered.Vars = map[string]string{"A": "1", "B": "2"}
+	reorderedDigest, err := VersionSpecDigest(reordered)
+	if err != nil || reorderedDigest != secondDigest {
+		t.Fatalf("reordered spec digest = %q, want %q, err=%v", reorderedDigest, secondDigest, err)
+	}
+}
+
+func TestVersionValidationRejectsRouteWithoutProcess(t *testing.T) {
+	v := testVersion()
+	v.Routes[0].Process = "api"
+	v.SpecDigest, _ = VersionSpecDigest(v)
+	if err := validateVersion(v); err == nil {
+		t.Fatal("accepted route naming an absent process")
+	}
+}
+
+func TestVersionValidationAllowsNonRoutedProcessWithoutPort(t *testing.T) {
+	v := testVersion()
+	v.Processes = append(v.Processes, Process{Name: "worker", CommandForm: "exec", Exec: []string{"worker"}})
+	v.SpecDigest, _ = VersionSpecDigest(v)
+	if err := validateVersion(v); err != nil {
+		t.Fatal(err)
 	}
 }
 

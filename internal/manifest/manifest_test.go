@@ -13,7 +13,7 @@ box = "push.romanolosada.com"
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m.App != "shop" || m.Box == "" || m.Process.Name != "web" || m.Process.Command.Kind != CommandImageDefault {
+	if m.App != "shop" || m.Box == "" || len(m.Processes) != 1 || m.Processes[0].Name != "web" || m.Processes[0].Command.Kind != CommandImageDefault {
 		t.Fatalf("manifest = %#v", m)
 	}
 }
@@ -35,7 +35,7 @@ LOG_LEVEL = "info"
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m.Process.Command.Kind != CommandExec || len(m.Process.Command.Args) != 2 || *m.Process.Port != 8080 || m.Process.Limits.CPU != .5 || m.Process.Limits.Memory != "512m" || m.Process.Healthcheck.HTTP != "/healthz" || m.Vars["LOG_LEVEL"] != "info" {
+	if len(m.Processes) != 1 || m.Processes[0].Command.Kind != CommandExec || len(m.Processes[0].Command.Args) != 2 || *m.Processes[0].Port != 8080 || m.Processes[0].Limits.CPU != .5 || m.Processes[0].Limits.Memory != "512m" || m.Processes[0].Healthcheck.HTTP != "/healthz" || m.Vars["LOG_LEVEL"] != "info" {
 		t.Fatalf("manifest = %#v", m)
 	}
 }

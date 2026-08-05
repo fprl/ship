@@ -27,7 +27,7 @@ func TestCreateProcessContainerAssemblesPodmanArgv(t *testing.T) {
 	}
 	v := testVersion("shell")
 	v.Vars = map[string]string{"Z_LAST": "3", "A_FIRST": "1", "MIDDLE": "2"}
-	v.Process.Limits = &records.ProcessLimits{Memory: "256m", CPU: 1.5}
+	v.Processes[0].Limits = &records.ProcessLimits{Memory: "256m", CPU: 1.5}
 	got, err := CreateProcessContainer(v, "web")
 	if err != nil || got != "cid" {
 		t.Fatalf("create = %q, %v", got, err)
@@ -99,8 +99,8 @@ func TestReadinessGateHTTPAndTimeout(t *testing.T) {
 			var p int
 			_, _ = fmt.Sscanf(port[len(port)-1], "%d", &p)
 			v := testVersion("none")
-			v.Process.HealthcheckHTTP = "/"
-			err := ReadinessGate(v, "cid", p)
+			v.Processes[0].HealthcheckHTTP = "/"
+			err := ReadinessGate(v, "web", "cid", p)
 			if status == 204 && err != nil {
 				t.Fatal(err)
 			}
@@ -201,12 +201,39 @@ func TestCreateProcessContainerNormalizesBareImageID(t *testing.T) {
 }
 
 func testVersion(form string) records.Version {
-	v := records.Version{ID: "v_3", App: "a_slice", ImageDigest: "sha256:" + strings.Repeat("a", 64), SpecDigest: "spec", Process: records.Process{Name: "web", Port: 8080, CommandForm: form, Shell: "exec app"}}
+	v := records.Version{ID: "v_3", App: "a_slice", ImageDigest: "sha256:" + strings.Repeat("a", 64), SpecDigest: "spec", Processes: []records.Process{{Name: "web", Port: 8080, CommandForm: form, Shell: "exec app"}}}
 	if form == "exec" {
-		v.Process.Shell = ""
-		v.Process.Exec = []string{"/usr/bin/app", "--serve", "web"}
+		v.Processes[0].Shell = ""
+		v.Processes[0].Exec = []string{"/usr/bin/app", "--serve", "web"}
 	}
 	return v
+}
+
+func TestCreateProcessContainerSelectsNamedProcess(t *testing.T) {
+	var creates [][]string
+	old := PodmanRun
+	t.Cleanup(func() { PodmanRun = old })
+	PodmanRun = func(_ context.Context, args ...string) ([]byte, error) {
+		if args[0] == "create" {
+			creates = append(creates, append([]string(nil), args...))
+			return []byte("cid"), nil
+		}
+		return nil, nil
+	}
+	v := testVersion("none")
+	v.Processes = append(v.Processes, records.Process{Name: "worker", Port: 9090, CommandForm: "exec", Exec: []string{"worker"}})
+	if _, err := CreateProcessContainer(v, "web"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CreateProcessContainer(v, "worker"); err != nil {
+		t.Fatal(err)
+	}
+	if len(creates) != 2 || !contains(creates[0], "ship.process=web") || !contains(creates[1], "ship.process=worker") || !contains(creates[1], "127.0.0.1::9090") {
+		t.Fatalf("process selections = %#v", creates)
+	}
+	if _, err := CreateProcessContainer(v, "missing"); err == nil || !strings.Contains(err.Error(), "missing") {
+		t.Fatalf("missing process error = %v", err)
+	}
 }
 
 func contains(values []string, value string) bool {

@@ -172,44 +172,56 @@ func execute(root, operationID string, req records.OperationRequest) (operationP
 		return operationPayload{}, &stageError{stage: "build", err: err}
 	}
 
-	port := 0
-	if m.Process.Port != nil {
-		port = *m.Process.Port
-	} else {
-		exposed, inspectErr := PodmanRun(context.Background(), "inspect", "--format={{json .Config.ExposedPorts}}", imageDigest)
-		if inspectErr != nil {
-			return operationPayload{}, &stageError{stage: "resolve", err: inspectErr}
-		}
-		ports, parseErr := exposedPorts(exposed)
-		if parseErr != nil {
-			return operationPayload{}, &stageError{stage: "resolve", err: parseErr}
-		}
-		if len(ports) != 1 {
-			return operationPayload{}, &stageError{stage: "resolve", err: fmt.Errorf("port is not explicit and image exposes %d ports; set process.port or expose exactly one port", len(ports))}
-		}
-		port = ports[0]
+	routes := []records.Route{}
+	if len(m.Processes) > 0 {
+		routes = append(routes, records.Route{Name: "web", Host: strings.TrimPrefix(req.App, "a_") + "." + box.Domain, Path: "/", Process: m.Processes[0].Name})
 	}
-	if port < 1 || port > 65535 {
-		return operationPayload{}, &stageError{stage: "resolve", err: errors.New("resolved port is outside 1..65535")}
+	routed := make(map[string]bool, len(routes))
+	for _, route := range routes {
+		routed[route.Process] = true
 	}
+	processes := make([]records.Process, 0, len(m.Processes))
+	for _, resolved := range m.Processes {
+		port := 0
+		if resolved.Port != nil {
+			port = *resolved.Port
+		} else if routed[resolved.Name] {
+			exposed, inspectErr := PodmanRun(context.Background(), "inspect", "--format={{json .Config.ExposedPorts}}", imageDigest)
+			if inspectErr != nil {
+				return operationPayload{}, &stageError{stage: "resolve", err: inspectErr}
+			}
+			ports, parseErr := exposedPorts(exposed)
+			if parseErr != nil {
+				return operationPayload{}, &stageError{stage: "resolve", err: parseErr}
+			}
+			if len(ports) != 1 {
+				return operationPayload{}, &stageError{stage: "resolve", err: fmt.Errorf("port is not explicit and image exposes %d ports; set process.port or expose exactly one port", len(ports))}
+			}
+			port = ports[0]
+		}
+		if routed[resolved.Name] && (port < 1 || port > 65535) {
+			return operationPayload{}, &stageError{stage: "resolve", err: errors.New("resolved port is outside 1..65535")}
+		}
 
-	process := records.Process{Name: m.Process.Name, Port: port, HealthcheckHTTP: healthcheck(m.Process.Healthcheck)}
-	switch m.Process.Command.Kind {
-	case manifest.CommandImageDefault:
-		process.CommandForm = "none"
-	case manifest.CommandShell:
-		process.CommandForm, process.Shell = "shell", m.Process.Command.Shell
-	case manifest.CommandExec:
-		process.CommandForm, process.Exec = "exec", append([]string(nil), m.Process.Command.Args...)
-	default:
-		return operationPayload{}, &stageError{stage: "resolve", err: errors.New("unsupported process command")}
-	}
-	limits := m.Process.Limits
-	if limits == nil {
-		limits = box.DefaultLimits
-	}
-	if limits != nil {
-		process.Limits = &records.ProcessLimits{Memory: limits.Memory, CPU: limits.CPU}
+		process := records.Process{Name: resolved.Name, Port: port, HealthcheckHTTP: healthcheck(resolved.Healthcheck)}
+		switch resolved.Command.Kind {
+		case manifest.CommandImageDefault:
+			process.CommandForm = "none"
+		case manifest.CommandShell:
+			process.CommandForm, process.Shell = "shell", resolved.Command.Shell
+		case manifest.CommandExec:
+			process.CommandForm, process.Exec = "exec", append([]string(nil), resolved.Command.Args...)
+		default:
+			return operationPayload{}, &stageError{stage: "resolve", err: errors.New("unsupported process command")}
+		}
+		limits := resolved.Limits
+		if limits == nil {
+			limits = box.DefaultLimits
+		}
+		if limits != nil {
+			process.Limits = &records.ProcessLimits{Memory: limits.Memory, CPU: limits.CPU}
+		}
+		processes = append(processes, process)
 	}
 
 	var published operationPayload
@@ -225,7 +237,7 @@ func execute(root, operationID string, req records.OperationRequest) (operationP
 			Schema: 1, ID: versionID, App: req.App, CreatedAt: protocol.NewTimestamp(time.Now().UTC()),
 			Actor: req.Actor, Sponsor: req.Sponsor, Message: req.Message,
 			SourceTree: req.Tree, ClientVersion: clientVersion, ImageDigest: imageDigest,
-			Process: process, Routes: []records.Route{{Name: "web", Host: strings.TrimPrefix(req.App, "a_") + "." + box.Domain, Path: "/", Process: process.Name}},
+			Processes: processes, Routes: routes,
 			Vars: cloneVars(m.Vars),
 		}
 		v.SpecDigest, err = records.VersionSpecDigest(v)

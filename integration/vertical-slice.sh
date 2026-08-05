@@ -91,7 +91,7 @@ run_slice_version() {
   version_record_1="${RUN_DIR}/version-1.json"
   if ! ssh_proof cat "/var/lib/ship/apps/a_slice/versions/${version_id_1}/version.json" >"${version_record_1}"; then failure "RUN_SLICE_VERSION_RECORD_FETCH_FAILED: unable to fetch v_1 record"; return 1; fi
   image_projection="$(ssh_proof cat "/var/lib/ship/apps/a_slice/versions/${version_id_1}/image")"
-  if [[ "${image_projection}" != "${digest_1}" ]] || ! jq -e --arg d "${digest_1}" '.image_digest == $d and .process.name == "web" and .process.port == 8000 and .process.healthcheck_http == "/up" and .vars == {} and .routes[0].host == "slice.push.romanolosada.com" and .routes[0].path == "/" and .routes[0].process == "web"' "${version_record_1}" >/dev/null; then
+  if [[ "${image_projection}" != "${digest_1}" ]] || ! jq -e --arg d "${digest_1}" '.image_digest == $d and .processes[0].name == "web" and .processes[0].port == 8000 and .processes[0].healthcheck_http == "/up" and .vars == {} and .routes[0].host == "slice.push.romanolosada.com" and .routes[0].path == "/" and .routes[0].process == "web"' "${version_record_1}" >/dev/null; then
     failure "RUN_SLICE_VERSION_RECORD_MISMATCH: v_1 record, image projection, or resolved manifest disagrees"; return 1
   fi
   if ! ssh_proof podman image exists "${digest_1}"; then failure "RUN_SLICE_VERSION_IMAGE_MISSING: Podman cannot resolve v_1 digest"; return 1; fi
@@ -191,7 +191,7 @@ EOF
   if ! inspect_json="$("${REPO_ROOT}/dist/ship" app inspect slice --json)"; then
     failure "RUN_SLICE_INSPECT_DEPLOYED_FAILED: app inspect after deploy failed"; return 1
   fi
-  if ! jq -e --arg d "${DEPLOYMENT_ID}" --arg v "${VERSION_ID}" --arg h "${PROOF_SERVER_HOST}" --arg p "$(<"${RUN_DIR}/route-port")" '.result.current.deployment == $d and .result.current.version == $v and .result.runtime.running == true and .result.runtime.port == ($p | tonumber) and .result.route.host == $h' <<<"${inspect_json}" >/dev/null; then
+  if ! jq -e --arg d "${DEPLOYMENT_ID}" --arg v "${VERSION_ID}" --arg h "${PROOF_SERVER_HOST}" --arg p "$(<"${RUN_DIR}/route-port")" '.result.current.deployment == $d and .result.current.version == $v and .result.processes[0].running == true and .result.processes[0].port == ($p | tonumber) and .result.route.host == $h' <<<"${inspect_json}" >/dev/null; then
     failure "RUN_SLICE_INSPECT_DEPLOYED_INVALID: inspect disagrees with current, runtime, or Caddy route"; return 1
   fi
 }
