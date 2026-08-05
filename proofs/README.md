@@ -43,6 +43,7 @@ Use exactly one outcome:
 | P6 · gateway | PASS | [evidence/P6](evidence/P6/) | A root-owned `restrict,command=` product key reaches only the gateway: PTY, rc, subsystems and forwarding fail closed; atomic key rotation leaves the human break-glass key untouched. |
 | P7 · transfer | PASS | [evidence/P7](evidence/P7/) | Derive the root `.dockerignore`-filtered list before build, add the mandatory Dockerfile/control files, transfer through a temporary Git index, and reconstruct with `checkout-index`; the remote build equals the local builder oracle and repeat packs are incremental. |
 | P8 · sqlite-idmap | PASS | [evidence/P8](evidence/P8/) | WAL-mode SQLite is safe on receiver-specific idmapped mounts under `--userns=auto`: cross-grantee locking, SIGKILL-recreation recovery, three hard power cuts with acked-commit durability, and consistent `VACUUM INTO` under load all held. Corollary: container stdout is not durable across reboots; commit state must never rely on container logs. Slice 4's SQLite Resource proceeds on this shape. |
+| P9 · receive-pack | OPEN | — | Commit-only source transfer via forced-command `git receive-pack` into per-App bare repos; gates the SPEC §7 transport amendment. See the P9 section below and the current `TASKS.md` packet. |
 
 ## P1 · One image, independent processes
 
@@ -115,6 +116,36 @@ Create a fixture repository containing tracked modifications, deletions, executa
 **Exit:** Local build context and box reconstruction are identical; ignored files never ship; dirty and untracked inputs do; the second transfer sends only the changed objects.
 
 **Fallback:** Send a compressed tar of the exact same filtered build context through the same forced-command gateway.
+
+## P9 · Commit-only source transfer over receive-pack
+
+**Question:** Can Ship accept committed source as a standard `git push`
+through the forced-command gateway — authorization decided before any pack
+bytes, quarantine leaving no residue on failure, incremental repeats — with
+an inert push/build handoff (ref = source uploaded; a separate build request
+= durability begins) that survives client death at every boundary?
+
+Create a per-App bare repository behind the forced command with a strict
+verb allowlist. From a realistically aged fixture repository, push HEAD to
+an upload ref keyed for idempotent retry. Exercise: `git-upload-pack` and
+every non-allowlisted verb denied (an allowed upload-pack is read access to
+deployed source); client SIGKILL mid-push (no accepted ref, no object
+residue); completed push plus client death before the build request (inert
+ref, retry creates exactly one operation); client death after the build
+request (terminal result still published); second push incremental with
+bytes measured; first-push full-history cost measured; two concurrent
+pushes to one App; `receive.maxInputSize` enforced; SHA-256 and shallow
+clones failing with clear errors; power cuts at the ref-update and
+operation-create boundaries.
+
+**Exit:** every scenario above holds on the disposable proof server with
+evidence frozen under `proofs/evidence/P9/`.
+
+**Fallback:** committed `git archive HEAD` streamed as an envelope body
+through the same gateway — still commit-only, losing only incrementality
+(CapRover's transport shape). Take it, and record FALLBACK, the moment the
+fixture starts growing hooks, recovery branches or ref state machines:
+proofs are cheaper than converters.
 
 ## When the suite closes
 

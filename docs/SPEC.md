@@ -915,6 +915,25 @@ the cause and replacement invariant.
 - Command overrides pass IMAGE then argv to podman with no separator
   token.
 
+### Deferred design: image GC (2026-08-05, design only, not implemented)
+
+v0 accumulates images (packet-2 decision above). When disk pressure
+justifies a packet, the implemented shape is: one explicit `ship gc`
+operator command (a timer unit is operator opt-in later), never part of
+deploy and never part of reconcile — repair never reaps, deploy stays
+fast. It takes one new box-wide leaf lock, `locks/images`; Version
+publication takes the same lock only around its final adopt-and-record
+step, so the App → edge lock order is preserved and no Version can
+publish against an image the sweep is deciding about. Mark: every App's
+retained Versions' digests, every digest referenced by any container in
+any state, and every image younger than a grace window (default 1h — a
+crash between build and publication leaves an image whose Version is
+about to exist). Sweep: one `podman rmi` per unmarked digest, tolerating
+disappearance races by report; a partial failure removes what it proved
+and reports the rest, never retrying destructively. Registry interaction
+and cross-box are out. Estimated 100–150 lines, one lock file, no new
+records.
+
 ### DON'T
 
 - DON'T add a resident Ship daemon for an imagined dashboard.
