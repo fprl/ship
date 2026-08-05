@@ -17,13 +17,15 @@ Caddy, journald, `flock` and strict files.
 
 ## Status
 
-Slices 1 and 2 are complete: `./integration/vertical-slice.sh` and
-`./integration/rollback-reconcile.sh` both pass against the disposable
-proof server, covering the one-App deploy path over production HTTPS,
-warm-parent rollback, hard power-cycle convergence through the boot
-barrier, and retention under policy. Production Go is 5,540 lines.
-`TASKS.md` records packet 2 as DONE; its NEXT queue carries the design
-findings the slice-3 planner reads first. Slice 3 is not yet planned.
+Slices 1 through 3 are complete: `./integration/vertical-slice.sh`,
+`./integration/rollback-reconcile.sh` and `./integration/multi-process.sh`
+all pass against the disposable proof server, covering the deploy path
+over production HTTPS, warm-parent rollback, hard power-cycle
+convergence, retention under policy, multi-process deploys with worker
+cutover, and §10's post-commit edge recovery. Production Go is ~6,300
+lines; the budget conversation for slices 4-5 is queued in `TASKS.md`
+NEXT. The current packet is the P8 proof (SQLite under idmapped mounts),
+which gates slice 4.
 
 ## Repository boundary
 

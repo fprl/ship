@@ -893,6 +893,28 @@ the cause and replacement invariant.
   and recreated from the record; the warm-parent exemption does not
   protect what cannot be inspected.
 
+### Decided by the multi-process slice (packet 3, 2026-08-05)
+
+- The Version's execution spec is one hashed plural value (name-sorted
+  processes, routes, vars); it landed before any multi-process behavior
+  existed so no singular/plural converter was ever written.
+- Route-host grants are a box decision: the pure client-side parser
+  validates hostname syntax only; the box-side resolve stage enforces the
+  box-domain auto-grant boundary.
+- Indistinguishable routes are rejected in the manifest's single
+  validation pass AND by strict Version validation; an invalid recipe
+  cannot reach the commit point before its conflict surfaces.
+- §10's post-commit edge recovery is implemented as written: activation
+  failure with a valid parent writes an immutable rollback Deployment and
+  reactivates the warm parent; intent and routing never split.
+- The post-activation watch probes every unique route host and path pair.
+- No distro maintenance job may prune images retained Versions reference:
+  box provisioning masks podman-auto-update (its image prune -f raced
+  boot reconcile's remove-and-recreate window and deleted current
+  images). This is a box-setup requirement, not merely a fixture choice.
+- Command overrides pass IMAGE then argv to podman with no separator
+  token.
+
 ### DON'T
 
 - DON'T add a resident Ship daemon for an imagined dashboard.

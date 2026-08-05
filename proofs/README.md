@@ -42,6 +42,7 @@ Use exactly one outcome:
 | P5 · job | PASS | [`evidence/P5/`](evidence/P5/) | Launch by stable operation/unit ID; persist one terminal result before exit; reconnect reads that result and the surviving journal. |
 | P6 · gateway | PASS | [evidence/P6](evidence/P6/) | A root-owned `restrict,command=` product key reaches only the gateway: PTY, rc, subsystems and forwarding fail closed; atomic key rotation leaves the human break-glass key untouched. |
 | P7 · transfer | PASS | [evidence/P7](evidence/P7/) | Derive the root `.dockerignore`-filtered list before build, add the mandatory Dockerfile/control files, transfer through a temporary Git index, and reconstruct with `checkout-index`; the remote build equals the local builder oracle and repeat packs are incremental. |
+| P8 · sqlite-idmap | IN PROGRESS | [evidence/P8](evidence/P8/) | Pending: SQLite locking, WAL recovery, power-cut durability and VACUUM INTO backup under receiver-specific idmapped mounts, gating slice 4's SQLite Resource kind. |
 
 ## P1 · One image, independent processes
 
