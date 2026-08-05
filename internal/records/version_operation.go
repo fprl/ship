@@ -69,7 +69,6 @@ type Version struct {
 	Message       string             `json:"message,omitempty"`
 	SourceCommit  string             `json:"source_commit"`
 	SourceRequest string             `json:"source_request"`
-	SourceTree    string             `json:"-"`
 	ClientVersion string             `json:"client_version"`
 	ImageDigest   string             `json:"image_digest"`
 	Processes     []Process          `json:"processes"`
@@ -274,7 +273,6 @@ type OperationRequest struct {
 	Target        string `json:"target,omitempty"`
 	Commit        string `json:"commit,omitempty"`
 	SourceRequest string `json:"source_request,omitempty"`
-	Tree          string `json:"-"`
 	Message       string `json:"message,omitempty"`
 }
 

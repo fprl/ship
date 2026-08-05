@@ -310,7 +310,7 @@ func TestRollbackPersistsRequestBeforeLaunchingOperation(t *testing.T) {
 		}
 		launched = args[4]
 		op, err := records.LoadOperationRequest(root, launched)
-		if err != nil || op.Action != "rollback" || op.Tree != "" {
+		if err != nil || op.Action != "rollback" {
 			t.Fatalf("rollback request at launch = %#v, %v", op, err)
 		}
 		return nil

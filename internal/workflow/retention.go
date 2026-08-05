@@ -91,12 +91,7 @@ func EnforceRetention(root string, app records.App, box manifest.BoxConfig, curr
 			continue
 		}
 		// The Version named its upload ref, so pruning the Version releases the
-		// ref. Refs with no Version yet are in-flight pushes and are left alone:
-		// deleting one would break a concurrent deploy. They are transport state
-		// a later explicit gc reclaims, as image bytes are.
-		if version.SourceRequest == "" {
-			continue
-		}
+		// ref. A Version without a source request cannot be persisted.
 		if err := deleteUploadRef(repo, version.SourceRequest); err != nil {
 			failures = append(failures, fmt.Sprintf("prune upload ref for %s: %v", version.ID, err))
 			continue

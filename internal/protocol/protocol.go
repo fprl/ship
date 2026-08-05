@@ -17,7 +17,6 @@ import (
 const (
 	Version        = 1
 	MaxHeaderBytes = 64 * 1024
-	MaxBodyBytes   = 512 * 1024 * 1024
 )
 
 var (
@@ -63,22 +62,8 @@ type VersionCreateArgs struct {
 	Commit        string `json:"commit"`
 	SourceRequest string `json:"source_request"`
 	Message       string `json:"message,omitempty"`
-	// Tree is retained only so older in-tree fixtures remain type-compatible.
-	// Version creation never reads it; source is transferred by commit.
-	Tree string `json:"-"`
 }
 
-// SourceNegotiateArgs and SourceNegotiateResult are retained for source-level
-// compatibility with pre-commit-only fixtures. The action is no longer part of
-// the protocol allowlist.
-type SourceNegotiateArgs struct {
-	Tree    string   `json:"tree"`
-	Objects []string `json:"objects"`
-}
-
-type SourceNegotiateResult struct {
-	Missing []string `json:"missing"`
-}
 type DeployArgs struct {
 	Version string `json:"version"`
 }
@@ -103,7 +88,6 @@ func (*OperationInspectArgs) actionArgs() {}
 func (*VersionListArgs) actionArgs()      {}
 func (*VersionInspectArgs) actionArgs()   {}
 func (*DeploymentListArgs) actionArgs()   {}
-func (*SourceNegotiateArgs) actionArgs()  {}
 
 func (r Request) TypedArgs() ActionArgs { return r.parsedArgs }
 
@@ -146,7 +130,6 @@ type VersionSummary struct {
 	ImageDigest   string    `json:"image_digest"`
 	SourceCommit  string    `json:"source_commit"`
 	SourceRequest string    `json:"source_request"`
-	SourceTree    string    `json:"-"`
 }
 type ProcessLimits struct {
 	Memory string  `json:"memory,omitempty"`
@@ -177,7 +160,6 @@ type VersionProjection struct {
 	Message       string            `json:"message"`
 	SourceCommit  string            `json:"source_commit"`
 	SourceRequest string            `json:"source_request"`
-	SourceTree    string            `json:"-"`
 	ClientVersion string            `json:"client_version"`
 	ImageDigest   string            `json:"image_digest"`
 	Processes     []VersionProcess  `json:"processes"`
@@ -377,9 +359,6 @@ func (r Request) validate() error {
 	}
 	if _, err := hex.DecodeString(r.BodySHA256); err != nil {
 		return protocolError("invalid body_sha256")
-	}
-	if r.BodyBytes > MaxBodyBytes {
-		return protocolError("body exceeds MaxBodyBytes")
 	}
 	// No v0 action carries a body: source travels as a git push (SPEC §7), so
 	// the gateway reads a bounded header and nothing else. A future

@@ -27,7 +27,7 @@ func TestNewRequestUsesRandomLowercaseBase32AndEmptyDigest(t *testing.T) {
 		t.Fatalf("request id = %q, want 26 lowercase unpadded base32 characters", req.RequestID)
 	}
 	digest := sha256.Sum256(nil)
-	if req.Protocol != protocol.Version || string(req.Args) != `{"commit":"","source_request":""}` || req.BodyBytes != 0 || req.BodySHA256 != hex.EncodeToString(digest[:]) || req.ClientVersion != clientVersion {
+	if req.Protocol != protocol.Version || string(req.Args) != `{"commit":"","source_request":""}` || req.BodyKind != "none" || req.BodyBytes != 0 || req.BodySHA256 != hex.EncodeToString(digest[:]) || req.ClientVersion != clientVersion {
 		t.Fatalf("request = %#v", req)
 	}
 }

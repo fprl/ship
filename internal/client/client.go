@@ -145,18 +145,6 @@ func NewRequestWithID(requestID, action, app string, args any) (protocol.Request
 	}, nil
 }
 
-// NewBodyRequest is retained as a source-compatibility shim for old callers.
-// Body-bearing requests are no longer supported by the v0 client transport.
-func NewBodyRequest(action, app string, args any, _ string, _ []byte) (protocol.Request, error) {
-	return NewRequest(action, app, args)
-}
-
-// DoBody is retained as a source-compatibility shim. Use Do for the bodyless
-// envelope transport; source is transferred by PushCommit.
-func DoBody(ctx context.Context, cfg Config, req protocol.Request, _ []byte) (Result, error) {
-	return Do(ctx, cfg, req)
-}
-
 func requestID() (string, error) {
 	b := make([]byte, 16)
 	if _, err := io.ReadFull(rand.Reader, b); err != nil {

@@ -191,7 +191,7 @@ func TestRenderExtendedAppInspectUsesTypedProjection(t *testing.T) {
 
 func TestRenderHistoryTablesAreAlignedAndStable(t *testing.T) {
 	ts := protocol.NewTimestamp(time.Date(2026, 8, 4, 12, 0, 0, 1, time.UTC))
-	raw, _ := json.Marshal(protocol.VersionListResult{Versions: []protocol.VersionSummary{{ID: "v_1", CreatedAt: ts, Actor: "m_a", Message: "first", ImageDigest: "sha256:abc", SourceTree: "tree"}}})
+	raw, _ := json.Marshal(protocol.VersionListResult{Versions: []protocol.VersionSummary{{ID: "v_1", CreatedAt: ts, Actor: "m_a", Message: "first", ImageDigest: "sha256:abc"}}})
 	result := client.Result{Response: protocol.Response{Protocol: protocol.Version, RequestID: "r", OK: true, Result: raw}}
 	var out bytes.Buffer
 	if err := render(&out, result, false, "version.list"); err != nil {
