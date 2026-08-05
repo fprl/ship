@@ -317,7 +317,8 @@ current selection. Those relationships live with their grantor or authority.
 
 - schema, Version ID and App ID;
 - creation time, actor, sponsor and optional message;
-- source tree ID, source content digest and client provenance;
+- source commit SHA, the source request ID its upload ref is keyed by, and
+  client provenance;
 - immutable OCI digest, never an image tag;
 - the resolved process, Route, variable and binding definitions;
 - secret names and safe fingerprints, never values;
@@ -426,10 +427,12 @@ The branch is not authority — it selects the commit and nothing else.
 2. Push `HEAD` over pinned SSH to the App's bare repository as one immutable
    upload ref keyed by the request ID. This is standard `git send-pack` /
    `git receive-pack`: the pack streams, objects stay quarantined until
-   validation passes, and `receive.maxInputSize` bounds the input.
+   validation passes, `receive.maxInputSize` bounds the input, and the
+   §19 ref-policy validator admits exactly one new upload ref per push.
 3. Request the build with a bodyless `version.create` naming App, commit and
-   request ID. Repeating it is idempotent: one request ID yields one
-   operation.
+   request ID. The box requires the request's upload ref to point at exactly
+   that commit. Repeating the request is idempotent: one request ID yields
+   one operation.
 4. Check out the commit into an isolated box build directory.
 5. Build rootfully with Podman/Buildah on the target box and resolve the
    immutable OCI digest. `.dockerignore` applies during that build exactly
@@ -972,10 +975,25 @@ the cause and replacement invariant.
   session (Dokku and Piku both carry this scar), so a hook may never build.
   Client death between the steps leaves an inert ref, and retry is
   idempotent by request ID.
+- **Upload refs are immutable in the mechanism, not by convention** (P9b).
+  A stateless `pre-receive` validator, with `receive.denyDeletes` and
+  `receive.denyNonFastForwards`, permits exactly one *creation* of
+  `refs/ship/upload/<request-id>` per push. Foreign namespaces, tags,
+  updates, force-updates, deletions, malformed or nested request IDs and
+  multi-ref pushes are refused; quarantine means a refusal leaves nothing
+  behind. The hook validates and returns — it never builds and owns no
+  lifecycle. Authorizing a repository is not authorizing a ref update.
+- **`version.create` binds request ID to commit.** It requires
+  `refs/ship/upload/<request-id>` to exist and to point at exactly the
+  claimed commit. That an object exists in the repository is not authority
+  to build it (P9b).
 - **Upload refs are transport state, never product state.** Retention owns
-  their lifecycle: one ref per retained Version, pruned with the Version,
-  reclaimed by ordinary git maintenance. They never appear in records or
-  UX; a ref that becomes a second source of truth is a defect.
+  their lifecycle through one mapping — a Version records the source request
+  ID its ref is keyed by — so pruning is: delete every upload ref no
+  retained Version or live operation names, then run ordinary git
+  maintenance (proven to preserve retained refs and reclaim orphans). Refs
+  never appear in UX; a ref that becomes a second source of truth is a
+  defect.
 - v0 accepts a full-history first push, and refuses SHA-256 repositories,
   shallow clones, Git LFS and implicit submodule content. SHA-256 rejection
   is server-enforced and proven; the client pre-checks all four for a clear

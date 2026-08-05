@@ -19,11 +19,11 @@ SUMMARY S1 verb allowlist: upload-pack, shell, foreign app, traversal, ls-remote
 S5 appa before: loose=0 size_pack_kb=0
 S5 appa after first push: loose=0 size_pack_kb=41107
 refs/ship/upload/req-1 [REDACTED]
-SUMMARY S5a first push: 11272192 bytes on the wire in 6s (300-commit full history); SUMMARY S3a ref present, zero operations (inert)
+SUMMARY S5a first push: [RETRACTED byte figure - parser captured git's transfer RATE, not size; authoritative server-side figure is size_pack_kb=41107 below] in 6s (300-commit full history); SUMMARY S3a ref present, zero operations (inert)
 S3b accept#1=OPERATION op-req-1 LAUNCHED accept#2=OPERATION op-req-1 RUNNING
 SUMMARY S3b retry idempotent: two accepts, one operation
 SUMMARY S4 terminal result published by detached unit after client sessions ended
-SUMMARY S5b second push: 321536 bytes on the wire (first was 11272192)
+SUMMARY S5b second push: [RETRACTED byte figure - same parser defect; see P9b for authoritative server-side pack delta]
 S2 before: loose=3 size_pack_kb=41107
 refs/ship/upload/req-1 [REDACTED]
 refs/ship/upload/req-2 [REDACTED]
@@ -36,7 +36,7 @@ SUMMARY S6 concurrent pushes: both refs correct, fsck clean
 SUMMARY S7 maxInputSize: oversized push rejected, appb empty
 S8 sha256 rejection: fatal: the receiving end does not support this repository's hash algorithm
 SUMMARY S8a sha256 push fails (message above)
-S8 shallow rejection: remote: fatal: pack exceeds maximum allowed size        
+S8 shallow rejection: remote: fatal: pack exceeds maximum allowed size
 error: remote unpack failed: unpack-objects abnormal exit
 To 128.140.3.159:appb
 SUMMARY S8b shallow push fails (message above)

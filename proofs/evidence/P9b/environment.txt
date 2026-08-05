@@ -1,0 +1,2 @@
+local_git=git version 2.54.0
+remote_git=git version 2.43.0

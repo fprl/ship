@@ -1,0 +1,24 @@
+REFUSAL_GATE PASS id=133872969 name=ship-proof label=ship-proof ipv4=128.140.3.159
+local_git=git version 2.54.0
+remote_git=git version 2.43.0
+SETUP validator installed; config: core.fsync objects,derived-metadata,reference receive.denydeletes true receive.denynonfastforwards true
+SUMMARY R1 valid single-ref create accepted; first-import pack 16793278 bytes (40 commits, ~16 MiB of random blobs)
+R DENIED foreign_namespace (refs unchanged, quarantine clean)
+R DENIED foreign_namespace_tag (refs unchanged, quarantine clean)
+R DENIED update_existing_ref (refs unchanged, quarantine clean)
+R DENIED force_update_existing_ref (refs unchanged, quarantine clean)
+R DENIED delete_ref (refs unchanged, quarantine clean)
+R malformed_request_id rejected without validator marker: fatal: invalid refspec '[REDACTED]:refs/ship/upload/bad..id'
+R DENIED malformed_request_id (refs unchanged, quarantine clean)
+R DENIED nested_request_id (refs unchanged, quarantine clean)
+R DENIED multi_ref_push (refs unchanged, quarantine clean)
+SUMMARY R2-R6 hostile refspecs all denied: foreign namespaces, tag, update, force-update, delete, malformed id, nested id, multi-ref push
+B1 denied (P9-DENY no-upload-ref-for-request: req-nonexistent)
+B2 denied (P9-DENY ref-commit-mismatch: ref=[REDACTED] claimed=[REDACTED])
+SUMMARY B binding enforced: unknown request id denied, existing-but-unbound commit denied, exact pair accepted (OPERATION op-req-beta LAUNCHED)
+SUMMARY M1 incrementality measured server-side in bytes: first import 16793278, one-line follow-up 775 (0.0046% of the import). Each push wrote its own pack (receive.unpackLimit=1); no client progress parsing involved.
+G1 pruned orphan upload ref refs/ship/upload/req-beta
+G1 pruned orphan upload ref refs/ship/upload/req-delta
+SUMMARY G1 retention: orphan refs pruned, retained ref+commit intact after gc --prune=now, object store now 16806012 bytes (16405 KiB pack), orphan-commit reclaimed=yes
+G1 refs after gc: refs/ship/upload/req-alpha [REDACTED]
+ALL P9B SCENARIOS COMPLETE

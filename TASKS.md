@@ -1,10 +1,13 @@
 # Current packet: commit-only transport implementation
 
-**Status:** NOT STARTED. Prerequisites are closed: P9 PASS (see
-`proofs/evidence/P9/`) and the SPEC amendment landed (§5 layout, §7 rewritten
-for commit transport, §8 forced-command allowlist and body rule, §13 ref
-reaping, §19 the P9 decision block). This packet replaces the working-tree
-snapshot transport with what P9 proved.
+**Status:** NOT STARTED. Prerequisites are closed: P9 PASS plus the P9b
+addendum PASS (`proofs/evidence/P9/`, `proofs/evidence/P9b/`), and the SPEC
+amendment landed (§5 layout and Version fields, §7 commit transport, §8
+forced-command allowlist and body rule, §13 ref reaping, §19 the P9/P9b
+decision block). P9b was opened in review because P9 proved the verb
+boundary and assumed the ref boundary; it also retracted P9's byte figures,
+which had parsed git's transfer rate instead of a size. Authoritative
+incrementality: 16,793,278-byte first import, 775-byte one-line follow-up.
 
 **Cause:** Missing behaviour. The proven mechanism is not implemented: the
 product still snapshots working trees into hand-rolled Git-object
@@ -22,14 +25,21 @@ server with its replay assertion keyed on commit SHA instead of
 - [ ] Client: refuse dirty, shallow and SHA-256 repositories with named
   causes; resolve `HEAD`; push to `refs/ship/upload/<request-id>` over the
   pinned SSH path; then bodyless `version.create {app, commit, request_id}`.
-- [ ] Box: per-App bare repository creation with `core.fsync=objects,derived-metadata,reference`
-  and `core.fsyncMethod=fsync`; forced-command allowlist dispatch
-  (`git-receive-pack '<app>'` for authorized Apps only, `git-upload-pack`
-  denied); `receive.maxInputSize` and `receive.fsckObjects` set.
+- [ ] Box: per-App bare repository creation with `core.fsync=objects,derived-metadata,reference`,
+  `core.fsyncMethod=fsync`, `receive.denyDeletes`, `receive.denyNonFastForwards`,
+  `receive.maxInputSize`, `receive.fsckObjects`, and the stateless
+  `pre-receive` ref-policy validator (exactly one creation of
+  `refs/ship/upload/<request-id>`; it never builds); forced-command
+  allowlist dispatch (`git-receive-pack '<app>'` for authorized Apps only,
+  `git-upload-pack` denied).
+- [ ] Box: `version.create` binds request ID to commit — the upload ref must
+  exist and point at exactly the claimed commit before an operation exists.
 - [ ] Box: check out the commit into an isolated build directory; Podman
   applies `.dockerignore` natively; record the commit SHA in the Version.
-- [ ] Retention: prune upload refs whose Version is gone, then run git
-  maintenance.
+- [ ] Records: Version carries the source commit SHA and the source request
+  ID its upload ref is keyed by (replacing `source_tree`).
+- [ ] Retention: delete every upload ref no retained Version or live
+  operation names, then run git maintenance.
 - [ ] Delete: `internal/source` snapshot engine and `.dockerignore` engine,
   `source.negotiate` (protocol, client, gateway, tests), pack create/consume,
   the body staging/buffer path, both `ensureObjectStore` copies, and every

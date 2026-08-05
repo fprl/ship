@@ -1,0 +1,33 @@
+PASS
+P9b closed the two invariants P9 left unproven, plus one measurement correction.
+
+Ref policy: a stateless pre-receive validator (plus receive.denyDeletes and
+receive.denyNonFastForwards) permits exactly one CREATE of
+refs/ship/upload/<request-id>. Denied on the real box: foreign namespaces
+(refs/heads, refs/tags), update and force-update of an existing upload ref,
+deletion, malformed and nested request IDs, and multi-ref pushes. Every
+rejection left refs unchanged and no quarantine residue. Upload refs are
+therefore immutable in the mechanism, not merely by convention.
+
+Binding: version.create's stand-in verifies that refs/ship/upload/<request-id>
+exists and points at exactly the claimed commit. An unknown request ID is
+denied, and so is a commit that exists in the repository but is not bound to
+that request ID. Object existence is not authority.
+
+Retention: with one Version record naming its source_request, pruning every
+unreferenced upload ref and running git gc --prune=now left the retained ref
+and commit intact and reclaimed orphan objects. Retention needs one mapping
+(Version -> source request ID) and ordinary git maintenance; no ref state
+machine appeared.
+
+Measurement: incrementality is measured in bytes on the receiving repository.
+receive.unpackLimit=1 forces index-pack, so each push leaves exactly one pack
+file whose size is the bytes that push delivered. P9's figures were parsed from
+the client's progress output and captured a transfer RATE; they are retracted
+(see proofs/evidence/P9/result.txt), and a first attempt here using
+count-objects size-pack was degenerate at KiB granularity. The SUMMARY M1 line
+carries the authoritative pair.
+
+Scope note: the validator is ~20 lines of stateless shell reading stdin. It
+performs no build and manages no lifecycle, so the packet's fallback trigger
+(a ref state machine or recovery framework) did not fire.

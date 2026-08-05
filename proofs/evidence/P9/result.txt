@@ -1,5 +1,5 @@
 PASS
-Forced-command receive-pack held every P9 scenario: verb allowlist (upload-pack denied), inert-ref handoff, idempotent accept, detached terminal result, measured incrementality, mid-push kill hygiene, concurrency, maxInputSize, SHA-256/shallow rejection, and both power cuts.
+Forced-command receive-pack held every P9 scenario: verb allowlist (upload-pack denied), inert-ref handoff, idempotent accept, detached terminal result, measured incrementality, mid-push kill hygiene, concurrency, maxInputSize, SHA-256 rejection, and both power cuts (shallow: see caveat).
 REQUIRED CONFIG discovered by this proof: per-App bare repos must set core.fsync=objects,derived-metadata,reference (plus core.fsyncMethod=fsync). The first run, with git 2.43 defaults, lost object CONTENT across a power cut after an ACKED push (empty loose object files, unresolvable commit) while the ref survived. Without this config a git ref is not a durable receipt. The two-step handoff contained the damage: accept-build refused the corrupt commit instead of building it.
 
 CAVEAT (S8b, honest): the shallow-clone push was rejected by appb's
@@ -10,3 +10,17 @@ repository before pushing (git rev-parse --is-shallow-repository). SHA-256
 rejection IS proven ("the receiving end does not support this repository's
 hash algorithm"), server-side, and the client should still pre-check for a
 clear message.
+
+CORRECTION (measurement, found in review): the first/second push byte figures
+in output.log were parsed from git's progress line and captured the transfer
+RATE ("10.75 MiB/s"), not the pack size. They are retracted. The authoritative
+server-side figure for the first push is size_pack_kb=41107 (~41 MB) for the
+300-commit fixture. Incrementality still holds and is stronger than reported,
+but the exact repeat-push size is re-measured server-side in P9b.
+
+NOT PROVEN BY THIS RUN, deferred to P9b: ref policy (this fixture handed the
+whole bare repository to receive-pack, so foreign namespaces, force-updates,
+deletions and multi-ref pushes were never tested) and request-to-commit
+binding (accept-build checked only that the commit existed, never that
+refs/ship/upload/<request-id> pointed at it). Both are authorization and
+bounded-storage invariants, not test polish.
