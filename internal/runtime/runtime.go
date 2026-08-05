@@ -136,12 +136,11 @@ func CreateProcessContainer(v records.Version, processName string) (string, erro
 	switch process.CommandForm {
 	case "none":
 	case "shell":
-		args = append(args, "--", "/bin/sh", "-c", process.Shell)
+		args = append(args, "/bin/sh", "-c", process.Shell)
 	case "exec":
 		if len(process.Exec) == 0 {
 			return "", errors.New("exec command is empty")
 		}
-		args = append(args, "--")
 		args = append(args, process.Exec...)
 	default:
 		return "", fmt.Errorf("unsupported command form %q", process.CommandForm)
