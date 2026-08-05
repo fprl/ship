@@ -137,7 +137,7 @@ func ParseAppManifest(data []byte) (Manifest, error) {
 		processNames[p.Name] = true
 	}
 	if _, ok := raw["routes"]; ok {
-		m.Routes = parseRoutes(raw["routes"], m.App, m.Box, processNames, &v)
+		m.Routes = parseRoutes(raw["routes"], processNames, &v)
 	} else {
 		if processNames["web"] {
 			m.Routes = []Route{{Name: "web", Host: m.App + "." + m.Box, Path: "/", Process: "web"}}
@@ -456,7 +456,10 @@ func parseHealthcheckCommand(x any, field string, v *validator) *Command {
 	return command
 }
 
-func parseRoutes(x any, app, box string, processNames map[string]bool, v *validator) []Route {
+// parseRoutes validates route hosts only as hostname syntax. Grant enforcement
+// is a box-side decision because the parser is pure and does not know the
+// configured box domain.
+func parseRoutes(x any, processNames map[string]bool, v *validator) []Route {
 	m, ok := x.(map[string]any)
 	if !ok {
 		v.add("routes", "must be a table")
@@ -497,10 +500,6 @@ func parseRoutes(x any, app, box string, processNames map[string]bool, v *valida
 			normalized, err := hostname(host)
 			if err != nil {
 				v.add(field, "must be a valid hostname")
-				continue
-			}
-			if !allowedRouteHost(normalized, app, box) {
-				v.add(field, "must be the app default host or a subdomain of the box domain")
 				continue
 			}
 			validHosts = append(validHosts, normalized)
@@ -567,10 +566,6 @@ func parseStringList(x any, field string, v *validator) []string {
 		}
 	}
 	return result
-}
-
-func allowedRouteHost(host, app, box string) bool {
-	return host == app+"."+box || strings.HasSuffix(host, "."+box)
 }
 
 func processPreview(x any, name string) (bool, bool) {

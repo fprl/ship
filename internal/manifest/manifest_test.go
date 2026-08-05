@@ -194,6 +194,22 @@ paths = ["/", "/z"]
 	}
 }
 
+func TestParseAppManifestAcceptsSyntacticallyValidForeignRouteHost(t *testing.T) {
+	m, err := ParseAppManifest([]byte(`app="a"
+box="ship-proof"
+[routes.foreign]
+process="web"
+hosts=["WWW.Foreign.Example."]
+paths=["/"]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Routes) != 1 || m.Routes[0].Host != "www.foreign.example" {
+		t.Fatalf("routes = %#v", m.Routes)
+	}
+}
+
 func TestParseAppManifestNamedRefusals(t *testing.T) {
 	tests := map[string]string{
 		"duplicate names": `app="a"
@@ -227,12 +243,6 @@ box="box.example.com"
 process="api"
 hosts=["a.box.example.com"]
 paths=["/"]`,
-		"foreign host": `app="a"
-box="box.example.com"
-[routes.foreign]
-process="web"
-hosts=["outside.example.net"]
-paths=["/"]`,
 		"bad path": `app="a"
 box="box.example.com"
 [routes.bad]
@@ -251,7 +261,6 @@ paths=["health"]`,
 				"both healthchecks":                    {"mutually exclusive"},
 				"portless non-routed HTTP healthcheck": {"requires a routed process or a declared port"},
 				"absent process":                       {"process does not exist"},
-				"foreign host":                         {"subdomain of the box domain"},
 				"bad path":                             {"beginning with /"},
 			}[name] {
 				if !strings.Contains(err.Error(), want) {

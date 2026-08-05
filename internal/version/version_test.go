@@ -175,6 +175,32 @@ func TestHealthcheckCommandIsCapturedInExecutionSpecString(t *testing.T) {
 	}
 }
 
+func TestRouteHostGrantBoundary(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		host    string
+		wantErr bool
+	}{
+		{name: "foreign", host: "outside.example.net", wantErr: true},
+		{name: "app host", host: "demo.example.test"},
+		{name: "subdomain", host: "www.demo.example.test"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateRouteHostGrant([]string{tc.host}, "demo", "example.test")
+			if tc.wantErr {
+				var refused *RouteHostNotGrantedError
+				if !errors.As(err, &refused) || !strings.Contains(err.Error(), tc.host) {
+					t.Fatalf("error = %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestRunOperationRefusesTreeWithWithheldObject(t *testing.T) {
 	root := t.TempDir()
 	if err := records.CreateApp(root, records.App{Schema: 1, ID: "a_demo", Name: "demo", CreatedAt: protocol.NewTimestamp(time.Now().UTC()), Creator: "m_bootstrap", Sponsor: "m_bootstrap"}); err != nil {

@@ -47,6 +47,17 @@ type stageError struct {
 	err   error
 }
 
+// RouteHostNotGrantedError reports repository route hosts outside the box
+// domain's automatic grant boundary.
+type RouteHostNotGrantedError struct {
+	Hosts  []string
+	Domain string
+}
+
+func (e *RouteHostNotGrantedError) Error() string {
+	return fmt.Sprintf("route hosts are not granted by box domain %q: %s", e.Domain, strings.Join(e.Hosts, ", "))
+}
+
 func (e *stageError) Error() string { return e.stage + ": " + e.err.Error() }
 func (e *stageError) Unwrap() error { return e.err }
 
@@ -183,6 +194,9 @@ func execute(root, operationID string, req records.OperationRequest) (operationP
 		}
 		routes = append(routes, records.Route{Name: route.Name, Host: host, Path: route.Path, Process: route.Process})
 	}
+	if err := validateRouteHostGrant(routeHosts(routes), strings.TrimPrefix(req.App, "a_"), box.Domain); err != nil {
+		return operationPayload{}, &stageError{stage: "resolve", err: err}
+	}
 	routed := make(map[string]bool, len(routes))
 	for _, route := range routes {
 		routed[route.Process] = true
@@ -271,6 +285,28 @@ func execute(root, operationID string, req records.OperationRequest) (operationP
 		return operationPayload{}, &stageError{stage: "publish", err: err}
 	}
 	return published, nil
+}
+
+func routeHosts(routes []records.Route) []string {
+	hosts := make([]string, len(routes))
+	for i, route := range routes {
+		hosts[i] = route.Host
+	}
+	return hosts
+}
+
+func validateRouteHostGrant(hosts []string, app, domain string) error {
+	appHost := app + "." + domain
+	offending := make([]string, 0)
+	for _, host := range hosts {
+		if host != appHost && !strings.HasSuffix(host, "."+domain) {
+			offending = append(offending, host)
+		}
+	}
+	if len(offending) != 0 {
+		return &RouteHostNotGrantedError{Hosts: offending, Domain: domain}
+	}
+	return nil
 }
 
 func storageRoot() string {
