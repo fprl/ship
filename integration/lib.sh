@@ -63,6 +63,11 @@ ssh_product_script() {
   ssh_product bash -s -- "$@"
 }
 
+gateway_probe() {
+  printf '%s\n' '{"protocol":1,"request_id":"probe","action":"app.inspect","app":"slice","args":{"name":"slice"},"body_kind":"none","body_bytes":0,"body_sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","client_version":"integration-probe"}' |
+    ssh_product
+}
+
 run_product_probe() {
   run_product_probe_with_timeout "$1" "$2" 30 "${@:3}"
 }
@@ -439,12 +444,14 @@ configure_forced_key() {
   fi
 
   local gateway_output
-  if ! run_product_probe "CONFIGURE_GATEWAY" "${RUN_DIR}/gateway-output" ssh_product; then
+  if ! run_product_probe "CONFIGURE_GATEWAY" "${RUN_DIR}/gateway-output" gateway_probe; then
     return 1
   fi
   gateway_output="$(<"${RUN_DIR}/gateway-output")"
-  if [[ -z "${gateway_output}" ]]; then
-    failure "CONFIGURE_GATEWAY_EMPTY: gateway returned no protocol response"
+  if [[ -z "${gateway_output}" ]] ||
+    [[ "$(wc -l <"${RUN_DIR}/gateway-output")" -ne 1 ]] ||
+    ! jq -e '.protocol == 1' "${RUN_DIR}/gateway-output" >/dev/null; then
+    failure "CONFIGURE_GATEWAY_INVALID: gateway did not return one protocol response line"
     return 1
   fi
 
@@ -452,12 +459,20 @@ configure_forced_key() {
     failure "CONFIGURE_ESCAPE_MARKER_PREP_FAILED: unable to clear restrict probe marker"
     return 1
   fi
-  if ! run_product_probe "CONFIGURE_RESTRICT_COMMAND" "${RUN_DIR}/restrict-output" \
-    ssh_product touch /root/ship-escape-marker; then
+  local restrict_status
+  if ssh_product touch /root/ship-escape-marker \
+    >"${RUN_DIR}/restrict-output" 2>"${RUN_DIR}/restrict-output.stderr"; then
+    restrict_status=0
+  else
+    restrict_status=$?
+  fi
+  if (( restrict_status == 0 )); then
+    failure "CONFIGURE_RESTRICT_COMMAND_ACCEPTED: arbitrary remote command was not refused"
     return 1
   fi
-  if ! grep -Fq '"protocol":1' "${RUN_DIR}/restrict-output"; then
-    failure "CONFIGURE_RESTRICT_COMMAND_NOT_CAPTURED: arbitrary command did not return a protocol envelope"
+  if ! grep -Fq 'ship: only git-receive-pack and the gateway protocol are permitted' \
+    "${RUN_DIR}/restrict-output.stderr"; then
+    failure "CONFIGURE_RESTRICT_COMMAND_REFUSAL_MISSING: arbitrary remote command did not return the refusal"
     return 1
   fi
   if ! ssh_proof test ! -e /root/ship-escape-marker >/dev/null 2>&1; then

@@ -30,7 +30,7 @@ create_multi_fixture() {
   mkdir -p -- "${FIXTURE_DIR}"
   (
     cd -- "${FIXTURE_DIR}"
-    git init -q
+    git init -q -b main
     git config user.name "Ship proof"
     git config user.email "ship-proof@example.invalid"
     cat >Dockerfile <<'DOCKERFILE'
@@ -117,6 +117,10 @@ mutate_marker() {
     failure "FIXTURE_MARKER_MUTATION_INVALID: fixture does not contain marker ${marker}"
     return 1
   fi
+  if ! (cd -- "${FIXTURE_DIR}" && git add -A && git commit -qm "fixture marker ${marker}"); then
+    failure "FIXTURE_MARKER_COMMIT_FAILED: unable to commit fixture marker ${marker}"
+    return 1
+  fi
 }
 
 mutate_unhealthy_api() {
@@ -126,6 +130,10 @@ mutate_unhealthy_api() {
   fi
   if ! grep -Fq 'API_HEALTH_STATUS = 500' "${FIXTURE_DIR}/server.py"; then
     failure "FIXTURE_UNHEALTHY_MUTATION_INVALID: fixture does not contain the unhealthy API healthcheck"
+    return 1
+  fi
+  if ! (cd -- "${FIXTURE_DIR}" && git add -A && git commit -qm fixture-unhealthy); then
+    failure "FIXTURE_UNHEALTHY_COMMIT_FAILED: unable to commit the unhealthy API fixture"
     return 1
   fi
 }

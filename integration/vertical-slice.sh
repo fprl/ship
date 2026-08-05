@@ -73,6 +73,7 @@ run_slice_version() {
   FIXTURE_DIR="${RUN_DIR}/slice-fixture"
   mkdir -p -- "${FIXTURE_DIR}"
   create_fixture_repository "${FIXTURE_DIR}" "ship-slice-ok"
+  (cd -- "${FIXTURE_DIR}" && git branch -M main && git add -A && git commit -qm fixture)
 
   if ! run_product_probe_with_timeout "RUN_SLICE_VERSION_CREATE_1" "${RUN_DIR}/version-create-1-output" 600 fixture_version_create; then return 1; fi
   version_json="$(tail -n 1 "${RUN_DIR}/version-create-1-output")"
@@ -105,9 +106,9 @@ run_slice_version() {
   [[ "${digest_2}" == "${digest_1}" ]] || { failure "RUN_SLICE_VERSION_DIGEST_CHANGED: unchanged source produced a different image digest"; return 1; }
   if ! cmp -s "${version_record_1}" <(ssh_proof cat "/var/lib/ship/apps/a_slice/versions/${version_id_1}/version.json"); then failure "RUN_SLICE_VERSION_IMMUTABLE_RECORD_CHANGED: v_1 record changed after v_2 publication"; return 1; fi
 
-  local source_tree_1
-  source_tree_1="$(jq -er '.source_tree' "${version_record_1}")"
-  if ! ssh_proof cat /var/lib/ship/apps/a_slice/versions/v_2/version.json >"${RUN_DIR}/version-2.json" || ! jq -e --arg t "${source_tree_1}" --arg d "${digest_1}" '.source_tree == $t and .image_digest == $d' "${RUN_DIR}/version-2.json" >/dev/null; then failure "RUN_SLICE_VERSION_REPLAY_MISMATCH: unchanged source did not replay the same tree and image"; return 1; fi
+  local source_commit_1
+  source_commit_1="$(jq -er '.source_commit' "${version_record_1}")"
+  if ! ssh_proof cat /var/lib/ship/apps/a_slice/versions/v_2/version.json >"${RUN_DIR}/version-2.json" || ! jq -e --arg c "${source_commit_1}" --arg d "${digest_1}" '.source_commit == $c and .image_digest == $d' "${RUN_DIR}/version-2.json" >/dev/null; then failure "RUN_SLICE_VERSION_REPLAY_MISMATCH: unchanged source did not replay the same commit and image"; return 1; fi
 
   if ! run_product_probe_with_timeout "RUN_SLICE_OPERATION_NOT_FOUND" "${RUN_DIR}/missing-operation-output" 30 fixture_missing_operation; then return 1; fi
   missing_status="$(<"${RUN_DIR}/missing-operation-status")"
@@ -284,6 +285,10 @@ EOF
     -e 's/        self.send_response(200)/        if self.path != "\/up": self.send_response(200)/' \
     server.py && rm -f -- server.py.bak); then
     failure "VERIFY_UNHEALTHY_FIXTURE_EDIT_FAILED: unable to make only the fixture candidate unhealthy"
+    return 1
+  fi
+  if ! (cd -- "${FIXTURE_DIR}" && git add -A && git commit -qm fixture-unhealthy); then
+    failure "VERIFY_UNHEALTHY_FIXTURE_COMMIT_FAILED: unable to commit the unhealthy fixture candidate"
     return 1
   fi
   if ! (cd -- "${FIXTURE_DIR}" && grep -F -A2 'elif self.path == "/up":' server.py | grep -Fq 'self.send_response(500)'); then

@@ -205,7 +205,7 @@ deploy_marker() {
 
 replace_marker() {
   local marker="$1"
-  if ! (cd -- "${FIXTURE_DIR}" && sed -i.bak "s/rr-mark-[1-5]/${marker}/" server.py && rm -f -- server.py.bak); then
+  if ! (cd -- "${FIXTURE_DIR}" && sed -i.bak "s/rr-mark-[1-5]/${marker}/" server.py && rm -f -- server.py.bak && git add -A && git commit -qm "fixture ${marker}"); then
     failure "FIXTURE_MUTATION_FAILED: unable to change the fixture marker to ${marker}"
     return 1
   fi
@@ -398,6 +398,7 @@ run_fixture() {
   FIXTURE_DIR="${RUN_DIR}/slice-fixture"
   mkdir -p -- "${FIXTURE_DIR}"
   create_fixture_repository "${FIXTURE_DIR}" "rr-mark-1"
+  (cd -- "${FIXTURE_DIR}" && git branch -M main && git add -A && git commit -qm fixture)
   deploy_marker rr-mark-1 "DEPLOY_1" v_1 d_1
   if ! assert_marker rr-mark-1 "DEPLOY_1_SERVING" 180 wait_for_marker; then return 1; fi
   managed_snapshot "DEPLOY_1_CONTAINERS"
