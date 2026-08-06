@@ -1,50 +1,54 @@
 # Current packet: commit-only transport implementation
 
-**Status:** NOT STARTED. Prerequisites are closed: P9 PASS plus the P9b
-addendum PASS (`proofs/evidence/P9/`, `proofs/evidence/P9b/`), and the SPEC
-amendment landed (§5 layout and Version fields, §7 commit transport, §8
-forced-command allowlist and body rule, §13 ref reaping, §19 the P9/P9b
-decision block). P9b was opened in review because P9 proved the verb
-boundary and assumed the ref boundary; it also retracted P9's byte figures,
-which had parsed git's transfer rate instead of a size. Authoritative
-incrementality: 16,793,278-byte first import, 775-byte one-line follow-up.
+**Status:** DONE. `go test ./...` clean and all three integration scripts
+pass on the proof server over the new transport (`vertical-slice.sh`,
+`rollback-reconcile.sh`, `multi-process.sh`), re-run after every fix that
+touched the accept or publish path. Seven commits: b1214d9 (P9 + SPEC),
+217c9ff (P9b), 5d25933 (transport), 563db00 (ladder), ec6dc30 (deletion
+pass), 95d8147 and 919879e (review fixes). Nothing pushed upstream:
+Franco's explicit approval is required.
 
-**Cause:** Missing behaviour. The proven mechanism is not implemented: the
-product still snapshots working trees into hand-rolled Git-object
-negotiation, whose defects §19's P9 block records (object-count ceiling,
-buffer-before-authorize against §15, user `.git` pollution, ungarbage-collected
-box-wide store). This is a delete-heavy replacement, not a new layer.
+Net shape: roughly 1,200 lines deleted against 1,100 added. Gone with the
+old transport: the working-tree snapshot engine, Ship's `.dockerignore`
+reimplementation, `source.negotiate`, pack create/consume, the box-wide
+shared object store, and the in-memory body path — no v0 action carries a
+body, so the gateway reads one bounded header line and authorization can no
+longer follow a large read.
 
-**Exit test:** `./integration/vertical-slice.sh` passes against the proof
-server with its replay assertion keyed on commit SHA instead of
-`source_tree`, plus `./integration/rollback-reconcile.sh` and
-`./integration/multi-process.sh` still green, and `go test ./...` clean.
+Two reviewer passes ran (the limit). Pass one found that deriving the
+operation ID from the client-chosen source request let a client name a
+server operation and receive success for a build that never ran; identity
+is now box-allocated and idempotency is a lookup on matching App, action,
+source request and commit, with a resultless operation relaunched on retry.
+Pass two found a retry that string-matched systemd output and a repository
+publish missing its parent fsync — the same durability class P9 found one
+layer down. Both fixed. Remaining findings are queued below.
 
 ## Work
 
-- [ ] Client: refuse dirty, shallow and SHA-256 repositories with named
+- [x] Client: refuse dirty, shallow and SHA-256 repositories with named
   causes; resolve `HEAD`; push to `refs/ship/upload/<request-id>` over the
   pinned SSH path; then bodyless `version.create {app, commit, request_id}`.
-- [ ] Box: per-App bare repository creation with `core.fsync=objects,derived-metadata,reference`,
+- [x] Box: per-App bare repository creation with `core.fsync=objects,derived-metadata,reference`,
   `core.fsyncMethod=fsync`, `receive.denyDeletes`, `receive.denyNonFastForwards`,
   `receive.maxInputSize`, `receive.fsckObjects`, and the stateless
   `pre-receive` ref-policy validator (exactly one creation of
   `refs/ship/upload/<request-id>`; it never builds); forced-command
   allowlist dispatch (`git-receive-pack '<app>'` for authorized Apps only,
   `git-upload-pack` denied).
-- [ ] Box: `version.create` binds request ID to commit — the upload ref must
+- [x] Box: `version.create` binds request ID to commit — the upload ref must
   exist and point at exactly the claimed commit before an operation exists.
-- [ ] Box: check out the commit into an isolated build directory; Podman
+- [x] Box: check out the commit into an isolated build directory; Podman
   applies `.dockerignore` natively; record the commit SHA in the Version.
-- [ ] Records: Version carries the source commit SHA and the source request
+- [x] Records: Version carries the source commit SHA and the source request
   ID its upload ref is keyed by (replacing `source_tree`).
-- [ ] Retention: delete every upload ref no retained Version or live
+- [x] Retention: delete every upload ref no retained Version or live
   operation names, then run git maintenance.
-- [ ] Delete: `internal/source` snapshot engine and `.dockerignore` engine,
+- [x] Delete: `internal/source` snapshot engine and `.dockerignore` engine,
   `source.negotiate` (protocol, client, gateway, tests), pack create/consume,
   the body staging/buffer path, both `ensureObjectStore` copies, and every
   40-hex `source_tree` fixture. Records carry a commit SHA instead.
-- [ ] Post-green deletion pass, then commit.
+- [x] Post-green deletion pass, then commit.
 
 ## Checks
 
@@ -65,6 +69,21 @@ git diff --check
 - Provider-pull as a CI trigger (future, feeds this same pipeline).
 
 ## NEXT
+
+Open findings from this packet, both non-blocking and both deferred with
+cause rather than fixed here:
+
+- **Operation convergence after a crash between publishing a Version and
+  writing its result.** A retry reruns the operation and creates a second
+  Version instead of converging. Pre-existing operation-rerun semantics, not
+  introduced by this transport; the fix belongs with a durable
+  operation-completion rule, not with source transfer.
+- **Orphan upload refs.** A push whose build request never arrives (client
+  died, or the build failed) leaves a ref no Version names, and retention
+  deliberately does not prune it: deleting a ref that an in-flight push still
+  needs would break a concurrent deploy. Same accumulation shape as images;
+  it belongs to the deferred explicit `ship gc` design in SPEC §19, which
+  should reclaim both.
 
 - Slice-4 planning inputs, in reading order:
   - P8 PASS: SQLite Resources proceed on the proven idmapped-mount shape.
