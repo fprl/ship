@@ -172,6 +172,45 @@ func TestHealthcheckCommandIsCapturedInExecutionSpecString(t *testing.T) {
 	}
 }
 
+func TestEnsureAppRepoPublishesCompleteRepository(t *testing.T) {
+	root := t.TempDir()
+	repo, err := EnsureAppRepo(root, "a_demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, setting := range [][2]string{
+		{"core.fsync", "objects,derived-metadata,reference"},
+		{"core.fsyncMethod", "fsync"},
+		{"receive.fsckObjects", "true"},
+		{"receive.denyDeletes", "true"},
+		{"receive.denyNonFastForwards", "true"},
+		{"receive.maxInputSize", maxPushInputBytes},
+	} {
+		got, err := exec.Command("git", "--git-dir="+repo, "config", "--get", setting[0]).Output()
+		if err != nil || strings.TrimSpace(string(got)) != setting[1] {
+			t.Fatalf("config %s = %q, err=%v, want %q", setting[0], got, err, setting[1])
+		}
+	}
+	hook, err := os.ReadFile(filepath.Join(repo, "hooks", "pre-receive"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(hook), "#!/bin/sh\nexec "+ShipBinaryPath+" _pre-receive\n"; got != want {
+		t.Fatalf("pre-receive hook = %q, want %q", got, want)
+	}
+}
+
+func TestEnsureAppRepoDoesNotReturnPartialRepository(t *testing.T) {
+	root := t.TempDir()
+	repo := AppRepo(root, "a_demo")
+	if err := os.MkdirAll(repo, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := EnsureAppRepo(root, "a_demo"); err == nil {
+		t.Fatal("partial repository was returned")
+	}
+}
+
 func TestRouteHostGrantBoundary(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -303,6 +342,10 @@ func versionFixture(t *testing.T, includeApp, explicitPort bool) (root, commit s
 	commit = strings.TrimSpace(string(runTestCommand(t, "git", "-C", repo, "rev-parse", "HEAD")))
 	request := strings.Repeat("a", 26)
 	runTestCommand(t, "git", "-C", repo, "push", store, "HEAD:refs/ship/upload/"+request)
+	writeTestFile(t, filepath.Join(store, "hooks", "pre-receive"), "#!/bin/sh\nexec "+ShipBinaryPath+" _pre-receive\n")
+	if err := os.Chmod(filepath.Join(store, "hooks", "pre-receive"), 0700); err != nil {
+		t.Fatal(err)
+	}
 	return root, commit
 }
 

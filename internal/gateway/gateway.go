@@ -31,7 +31,16 @@ const maxGatewayInput = protocol.MaxHeaderBytes + 1
 // systemdRun is the only gateway-owned external runner. Tests replace it to
 // verify launch ordering without requiring systemd on the development host.
 var systemdRun = func(args ...string) error {
-	return exec.Command("systemd-run", args...).Run()
+	cmd := exec.Command("systemd-run", args...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		if message := strings.TrimSpace(stderr.String()); message != "" {
+			return fmt.Errorf("%w: %s", err, message)
+		}
+		return err
+	}
+	return nil
 }
 
 var authorizedKeysFile = "/etc/ship/authorized_keys"
@@ -253,6 +262,28 @@ func createVersion(root string, member records.Member, req protocol.Request, arg
 	if _, err := records.LoadApp(root, req.App); err != nil {
 		return failure(req.RequestID, protocol.CodeNotFound, "App not found")
 	}
+	// Idempotency is a lookup over the durable request, not an operation ID
+	// chosen by the client. Hold the App lock so concurrent first submissions
+	// cannot both pass the lookup and publish separate operations.
+	var response protocol.Response
+	var found bool
+	if err := records.WithAppLock(root, appID, func() error {
+		operation, ok, err := findVersionOperation(root, appID, args.SourceRequest, args.Commit)
+		if err != nil {
+			return err
+		}
+		if ok {
+			response = resumeVersionOperation(root, req.RequestID, operation)
+			found = true
+		}
+		return nil
+	}); err != nil {
+		return failure(req.RequestID, protocol.CodeProtocolViolation, "could not inspect existing operations")
+	}
+	if found {
+		return response
+	}
+
 	repo, err := version.EnsureAppRepo(root, appID)
 	if err != nil {
 		return failure(req.RequestID, protocol.CodeProtocolViolation, "could not open App source repository")
@@ -264,7 +295,74 @@ func createVersion(root string, member records.Member, req protocol.Request, arg
 	if bound != args.Commit {
 		return failure(req.RequestID, protocol.CodeProtocolViolation, "uploaded source does not match the requested commit")
 	}
-	return createOperationRecord(root, member, req, "version.create", args)
+	// The repository check is outside the lock because EnsureAppRepo takes the
+	// same App lock. Recheck the idempotency key after it, then create the
+	// server-allocated operation while still holding the lock.
+	if err := records.WithAppLock(root, appID, func() error {
+		operation, ok, err := findVersionOperation(root, appID, args.SourceRequest, args.Commit)
+		if err != nil {
+			return err
+		}
+		if ok {
+			response = resumeVersionOperation(root, req.RequestID, operation)
+			found = true
+			return nil
+		}
+		response = createOperationRecord(root, member, req, "version.create", args)
+		return nil
+	}); err != nil {
+		return failure(req.RequestID, protocol.CodeProtocolViolation, "could not create operation")
+	}
+	return response
+}
+
+func findVersionOperation(root, appID, sourceRequest, commit string) (records.OperationRequest, bool, error) {
+	entries, err := os.ReadDir(filepath.Join(root, "operations"))
+	if os.IsNotExist(err) {
+		return records.OperationRequest{}, false, nil
+	}
+	if err != nil {
+		return records.OperationRequest{}, false, err
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
+			continue
+		}
+		operation, err := records.LoadOperationRequest(root, entry.Name())
+		if err != nil {
+			return records.OperationRequest{}, false, err
+		}
+		if operation.Action == "version.create" && operation.App == appID &&
+			operation.SourceRequest == sourceRequest && operation.Commit == commit {
+			return operation, true, nil
+		}
+	}
+	return records.OperationRequest{}, false, nil
+}
+
+func resumeVersionOperation(root, requestID string, operation records.OperationRequest) protocol.Response {
+	if _, err := records.LoadOperationResult(root, operation.ID); err == nil {
+		return protocol.NewResult(requestID, operationResult(operation.Action, operation.ID))
+	} else if !errors.Is(err, records.ErrNotFound) {
+		return failure(requestID, protocol.CodeProtocolViolation, "could not inspect operation result")
+	}
+
+	if err := launchOperation(operation.ID); err != nil && !isAlreadyActiveUnitError(err) {
+		return failure(requestID, protocol.CodeProtocolViolation, "could not relaunch operation")
+	}
+	return protocol.NewResult(requestID, operationResult(operation.Action, operation.ID))
+}
+
+func launchOperation(operationID string) error {
+	unit := "ship-op-" + operationID + ".service"
+	return systemdRun("--unit="+unit, "--property=KillMode=process", "/usr/local/bin/ship", "_operation-run", operationID)
+}
+
+func isAlreadyActiveUnitError(err error) bool {
+	message := strings.ToLower(err.Error())
+	return strings.Contains(message, "already active") ||
+		strings.Contains(message, "already running") ||
+		strings.Contains(message, "unit") && strings.Contains(message, "already exists")
 }
 
 func createOperation(root string, member records.Member, req protocol.Request, action, target, message string) protocol.Response {
@@ -284,38 +382,26 @@ func createOperationRecord(root string, member records.Member, req protocol.Requ
 		Actor: member.ID, Sponsor: member.ID, CreatedAt: protocol.NewTimestamp(time.Now().UTC()),
 		Message: args.Message,
 	}
-	var opID string
+	opID, err := records.NewOperationID()
+	if err != nil {
+		return failure(req.RequestID, protocol.CodeProtocolViolation, "could not allocate operation")
+	}
 	if action == "version.create" {
-		// The operation ID is derived from the source request, so repeating the
-		// request cannot fork a second operation: the immutable record publish
-		// below refuses the duplicate and the original ID is returned.
-		opID = "op_" + args.SourceRequest
 		request.Commit = args.Commit
 		request.SourceRequest = args.SourceRequest
 	} else {
-		allocated, err := records.NewOperationID()
-		if err != nil {
-			return failure(req.RequestID, protocol.CodeProtocolViolation, "could not allocate operation")
-		}
-		opID = allocated
 		if len(target) != 0 {
 			request.Target = target[0]
 		}
 	}
 	request.ID = opID
 	if err := records.CreateOperationRequest(root, request); err != nil {
-		if errors.Is(err, records.ErrAlreadyExists) {
-			// Idempotent by source request: the caller retried a request the box
-			// already accepted.
-			return protocol.NewResult(req.RequestID, operationResult(req.Action, opID))
-		}
 		return failure(req.RequestID, protocol.CodeProtocolViolation, "could not persist operation")
 	}
 	opDir := filepath.Join(root, "operations", opID)
 	cleanup := func() { _ = os.RemoveAll(opDir) }
-	unit := "ship-op-" + opID + ".service"
 	// Containers must outlive the launching operation unit; conmon lives in the unit cgroup.
-	if err := systemdRun("--unit="+unit, "--property=KillMode=process", "/usr/local/bin/ship", "_operation-run", opID); err != nil {
+	if err := launchOperation(opID); err != nil {
 		cleanup()
 		return failure(req.RequestID, protocol.CodeProtocolViolation, "could not launch operation")
 	}

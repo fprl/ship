@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -195,30 +196,94 @@ func TestVersionCreateBindsUploadCommitAndIsIdempotent(t *testing.T) {
 	root, commit, sourceRequest := versionCreateFixture(t)
 	old := systemdRun
 	t.Cleanup(func() { systemdRun = old })
-	var launched string
+	var launched []string
 	systemdRun = func(args ...string) error {
-		launched = args[4]
-		op, err := records.LoadOperationRequest(root, launched)
+		launched = append(launched, args[4])
+		op, err := records.LoadOperationRequest(root, args[4])
 		if err != nil || op.Commit != commit || op.SourceRequest != sourceRequest {
 			t.Fatalf("operation at launch = %#v, err=%v", op, err)
+		}
+		if len(launched) == 2 {
+			return errors.New("unit already active")
 		}
 		return nil
 	}
 	args := protocol.VersionCreateArgs{Commit: commit, SourceRequest: sourceRequest, Message: "hello"}
 	first := run(t, "m_bootstrap", request(t, "version.create", "demo", args))
-	if !first.OK || launched != "op_"+sourceRequest {
+	if !first.OK || len(launched) != 1 {
 		t.Fatalf("first create = %#v, launched=%q", first, launched)
 	}
 	second := run(t, "m_bootstrap", request(t, "version.create", "demo", args))
-	if !second.OK {
-		t.Fatalf("idempotent create = %#v", second)
+	if !second.OK || len(launched) != 2 {
+		t.Fatalf("idempotent create = %#v, launched=%q", second, launched)
 	}
 	aValue, _ := protocol.DecodeResult("version.create", first.Result)
 	bValue, _ := protocol.DecodeResult("version.create", second.Result)
 	a := aValue.(protocol.VersionCreateResult)
 	b := bValue.(protocol.VersionCreateResult)
-	if a.Operation != b.Operation || a.Operation != launched {
+	if a.Operation != b.Operation || a.Operation != launched[0] || a.Operation == "op_"+sourceRequest || launched[0] != launched[1] {
 		t.Fatalf("operation IDs = %q, %q, launched %q", a.Operation, b.Operation, launched)
+	}
+	now := time.Now().UTC()
+	if err := records.WriteOperationResult(root, records.OperationResult{
+		Schema: 1, ID: a.Operation, Action: "version.create", Success: false,
+		StartTime: protocol.NewTimestamp(now), EndTime: protocol.NewTimestamp(now.Add(time.Second)), Stage: "build",
+		Error: &records.OperationError{Code: "build_failed", Message: "build failed"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	third := run(t, "m_bootstrap", request(t, "version.create", "demo", args))
+	if !third.OK || len(launched) != 2 {
+		t.Fatalf("terminal retry = %#v, launched=%q", third, launched)
+	}
+}
+
+func TestVersionCreateDoesNotReuseForeignOperationID(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		action string
+		app    string
+		commit string
+	}{
+		{name: "foreign action", action: "deploy", app: "a_demo", commit: ""},
+		{name: "foreign App", action: "version.create", app: "a_other", commit: "same"},
+		{name: "foreign commit", action: "version.create", app: "a_demo", commit: "different"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, commit, sourceRequest := versionCreateFixture(t)
+			occupied := "op_" + sourceRequest
+			if err := records.CreateOperationRequest(root, records.OperationRequest{
+				Schema: 1, ID: occupied, Action: tc.action, App: tc.app,
+				Actor: "m_bootstrap", Sponsor: "m_bootstrap", CreatedAt: protocol.NewTimestamp(fixedTime()),
+				Commit: tc.commit, SourceRequest: sourceRequest,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			old := systemdRun
+			t.Cleanup(func() { systemdRun = old })
+			var launched string
+			systemdRun = func(args ...string) error {
+				launched = args[4]
+				return nil
+			}
+
+			response := run(t, "m_bootstrap", request(t, "version.create", "demo", protocol.VersionCreateArgs{Commit: commit, SourceRequest: sourceRequest}))
+			if !response.OK {
+				t.Fatalf("create response = %#v", response)
+			}
+			value, err := protocol.DecodeResult("version.create", response.Result)
+			if err != nil {
+				t.Fatal(err)
+			}
+			operation := value.(protocol.VersionCreateResult).Operation
+			if operation == occupied || launched != operation {
+				t.Fatalf("reused foreign operation: operation=%q occupied=%q launched=%q", operation, occupied, launched)
+			}
+			stored, err := records.LoadOperationRequest(root, operation)
+			if err != nil || stored.App != "a_demo" || stored.Action != "version.create" || stored.Commit != commit || stored.SourceRequest != sourceRequest {
+				t.Fatalf("stored operation = %#v, err=%v", stored, err)
+			}
+		})
 	}
 }
 
@@ -288,6 +353,9 @@ func versionCreateFixture(t *testing.T) (root, commit, sourceRequest string) {
 	ref := version.UploadRefPrefix + sourceRequest
 	if output, err := exec.Command("git", "-C", scratch, "push", repo, "HEAD:"+ref).CombinedOutput(); err != nil {
 		t.Fatalf("git push: %v: %s", err, output)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "hooks", "pre-receive"), []byte("#!/bin/sh\nexec "+version.ShipBinaryPath+" _pre-receive\n"), 0700); err != nil {
+		t.Fatal(err)
 	}
 	return root, commit, sourceRequest
 }

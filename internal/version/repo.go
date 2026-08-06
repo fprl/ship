@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+
+	"ship/internal/records"
 )
 
 // UploadRefPrefix is the only ref namespace a product key may create. An upload
@@ -24,6 +26,16 @@ const maxPushInputBytes = "2147483648"
 // rule: under git's default, a power cut after an acknowledged push left empty
 // object files while the ref survived, so a ref alone was not a durable receipt.
 func EnsureAppRepo(root, appID string) (string, error) {
+	var repo string
+	err := records.WithAppLock(root, appID, func() error {
+		var err error
+		repo, err = ensureAppRepo(root, appID)
+		return err
+	})
+	return repo, err
+}
+
+func ensureAppRepo(root, appID string) (string, error) {
 	reposDir := filepath.Join(root, "source", "repos")
 	if err := os.MkdirAll(reposDir, 0700); err != nil {
 		return "", err
@@ -33,11 +45,22 @@ func EnsureAppRepo(root, appID string) (string, error) {
 		if !info.IsDir() {
 			return "", errors.New("App source repository is not a directory")
 		}
+		if err := validateAppRepo(repo); err != nil {
+			return "", fmt.Errorf("App source repository is not fully configured: %w", err)
+		}
 		return repo, nil
 	} else if !os.IsNotExist(err) {
 		return "", err
 	}
-	if err := exec.Command("git", "init", "--bare", "--quiet", repo).Run(); err != nil {
+	tmp, err := os.MkdirTemp(reposDir, "."+appID+".tmp-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(tmp)
+	if err := os.Chmod(tmp, 0700); err != nil {
+		return "", err
+	}
+	if err := exec.Command("git", "init", "--bare", "--quiet", tmp).Run(); err != nil {
 		return "", err
 	}
 	settings := [][2]string{
@@ -49,18 +72,71 @@ func EnsureAppRepo(root, appID string) (string, error) {
 		{"receive.maxInputSize", maxPushInputBytes},
 	}
 	for _, setting := range settings {
-		if err := exec.Command("git", "--git-dir="+repo, "config", setting[0], setting[1]).Run(); err != nil {
+		if err := exec.Command("git", "--git-dir="+tmp, "config", setting[0], setting[1]).Run(); err != nil {
 			return "", fmt.Errorf("configure %s: %w", setting[0], err)
 		}
 	}
-	hook := filepath.Join(repo, "hooks", "pre-receive")
+	hook := filepath.Join(tmp, "hooks", "pre-receive")
 	if err := os.WriteFile(hook, []byte("#!/bin/sh\nexec "+ShipBinaryPath+" _pre-receive\n"), 0700); err != nil {
 		return "", err
 	}
-	if err := os.Chmod(repo, 0700); err != nil {
+	if err := os.Chmod(tmp, 0700); err != nil {
+		return "", err
+	}
+	if err := validateAppRepo(tmp); err != nil {
+		return "", fmt.Errorf("configure App source repository: %w", err)
+	}
+	if _, err := os.Stat(repo); err == nil {
+		if err := validateAppRepo(repo); err != nil {
+			return "", fmt.Errorf("App source repository is not fully configured: %w", err)
+		}
+		return repo, nil
+	} else if !os.IsNotExist(err) {
+		return "", err
+	}
+	if err := os.Rename(tmp, repo); err != nil {
+		if os.IsExist(err) {
+			if validateErr := validateAppRepo(repo); validateErr != nil {
+				return "", fmt.Errorf("App source repository is not fully configured: %w", validateErr)
+			}
+			return repo, nil
+		}
 		return "", err
 	}
 	return repo, nil
+}
+
+func validateAppRepo(repo string) error {
+	settings := [][2]string{
+		{"core.fsync", "objects,derived-metadata,reference"},
+		{"core.fsyncMethod", "fsync"},
+		{"receive.fsckObjects", "true"},
+		{"receive.denyDeletes", "true"},
+		{"receive.denyNonFastForwards", "true"},
+		{"receive.maxInputSize", maxPushInputBytes},
+	}
+	for _, setting := range settings {
+		out, err := exec.Command("git", "--git-dir="+repo, "config", "--get", setting[0]).Output()
+		if err != nil || strings.TrimSpace(string(out)) != setting[1] {
+			return fmt.Errorf("missing %s=%s", setting[0], setting[1])
+		}
+	}
+	hook := filepath.Join(repo, "hooks", "pre-receive")
+	data, err := os.ReadFile(hook)
+	if err != nil {
+		return fmt.Errorf("missing pre-receive hook: %w", err)
+	}
+	if string(data) != "#!/bin/sh\nexec "+ShipBinaryPath+" _pre-receive\n" {
+		return errors.New("pre-receive hook is not Ship's validator")
+	}
+	info, err := os.Stat(hook)
+	if err != nil {
+		return err
+	}
+	if info.IsDir() || info.Mode().Perm()&0700 != 0700 {
+		return errors.New("pre-receive hook is not executable")
+	}
+	return nil
 }
 
 // ShipBinaryPath is the installed box binary the pre-receive shim execs.
