@@ -19,6 +19,8 @@ var (
 	ErrNoCommit       = errors.New("HEAD does not point at a commit")
 	ErrShallow        = errors.New("shallow repository")
 	ErrObjectFormat   = errors.New("unsupported object format")
+	ErrSubmodule      = errors.New("submodule content")
+	ErrLFS            = errors.New("Git LFS content")
 	ErrInspect        = errors.New("could not inspect repository")
 )
 
@@ -80,16 +82,109 @@ func Inspect(repoRoot string) (Snapshot, error) {
 	}
 	status, err := gitOutput(root, "status", "--porcelain", "--untracked-files=normal")
 	if err != nil {
+		// Git's status machinery may invoke an unavailable LFS filter. Inspect
+		// the attributes directly so refusing LFS content never requires git-lfs.
+		if paths, lfsErr := gitLFSPaths(root); lfsErr == nil && len(paths) > 0 {
+			return Snapshot{}, unsupportedPathsError(ErrLFS,
+				"Git LFS content is not supported",
+				"v0 does not resolve LFS pointers; the build would contain pointer text", paths)
+		}
 		return Snapshot{}, fmt.Errorf("%w: %v", ErrInspect, err)
 	}
 	if status != "" {
 		return Snapshot{}, dirtyError(status)
+	}
+	if paths, err := gitSubmodulePaths(root); err != nil {
+		return Snapshot{}, fmt.Errorf("%w: %v", ErrInspect, err)
+	} else if len(paths) > 0 {
+		return Snapshot{}, unsupportedPathsError(ErrSubmodule,
+			"committed submodules are not supported",
+			"v0 does not deploy submodule content; the checkout would be an empty directory", paths)
+	}
+	if paths, err := gitLFSPaths(root); err != nil {
+		return Snapshot{}, fmt.Errorf("%w: %v", ErrInspect, err)
+	} else if len(paths) > 0 {
+		return Snapshot{}, unsupportedPathsError(ErrLFS,
+			"Git LFS content is not supported",
+			"v0 does not resolve LFS pointers; the build would contain pointer text", paths)
 	}
 	commit, err := gitOutput(root, "rev-parse", "HEAD")
 	if err != nil || len(commit) != 40 {
 		return Snapshot{}, ErrNoCommit
 	}
 	return Snapshot{Root: root, Commit: strings.ToLower(commit)}, nil
+}
+
+func gitSubmodulePaths(dir string) ([]string, error) {
+	output, err := gitOutputBytes(dir, "ls-files", "--stage", "-z")
+	if err != nil {
+		return nil, err
+	}
+	var paths []string
+	for _, entry := range bytes.Split(output, []byte{0}) {
+		if len(entry) == 0 {
+			continue
+		}
+		metadata, path, ok := bytes.Cut(entry, []byte{'\t'})
+		if ok && bytes.HasPrefix(metadata, []byte("160000 ")) {
+			paths = append(paths, string(path))
+		}
+	}
+	return paths, nil
+}
+
+func gitLFSPaths(dir string) ([]string, error) {
+	tracked, err := gitOutputBytes(dir, "ls-files", "-z")
+	if err != nil {
+		return nil, err
+	}
+	output, err := gitOutputBytesWithInput(dir, tracked, "check-attr", "--stdin", "-z", "filter")
+	if err != nil {
+		return nil, err
+	}
+	var paths []string
+	fields := bytes.Split(output, []byte{0})
+	for i := 0; i+2 < len(fields); i += 3 {
+		if string(fields[i+1]) == "filter" && string(fields[i+2]) == "lfs" {
+			paths = append(paths, string(fields[i]))
+		}
+	}
+	return paths, nil
+}
+
+type unsupportedPathsErr struct {
+	sentinel  error
+	header    string
+	cause     string
+	paths     []string
+	remaining int
+}
+
+func (e *unsupportedPathsErr) Error() string {
+	var b strings.Builder
+	b.WriteString(e.header + ":\n")
+	for _, path := range e.paths {
+		b.WriteString("  " + path + "\n")
+	}
+	if e.remaining > 0 {
+		fmt.Fprintf(&b, "  and %d more\n", e.remaining)
+	}
+	b.WriteString(e.cause)
+	return b.String()
+}
+
+func (e *unsupportedPathsErr) Unwrap() error { return e.sentinel }
+
+func unsupportedPathsError(sentinel error, header, cause string, paths []string) error {
+	err := &unsupportedPathsErr{sentinel: sentinel, header: header, cause: cause}
+	for _, path := range paths {
+		if len(err.paths) == maxReportedPaths {
+			err.remaining++
+			continue
+		}
+		err.paths = append(err.paths, path)
+	}
+	return err
 }
 
 func dirtyError(status string) error {
@@ -108,14 +203,26 @@ func dirtyError(status string) error {
 }
 
 func gitOutput(dir string, args ...string) (string, error) {
+	stdout, err := gitOutputBytes(dir, args...)
+	return strings.TrimSpace(string(stdout)), err
+}
+
+func gitOutputBytes(dir string, args ...string) ([]byte, error) {
+	return gitOutputBytesWithInput(dir, nil, args...)
+}
+
+func gitOutputBytesWithInput(dir string, input []byte, args ...string) ([]byte, error) {
 	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if input != nil {
+		cmd.Stdin = bytes.NewReader(input)
+	}
 	if err := cmd.Run(); err != nil {
 		if message := strings.TrimSpace(stderr.String()); message != "" {
-			return "", fmt.Errorf("%w: %s", err, message)
+			return nil, fmt.Errorf("%w: %s", err, message)
 		}
-		return "", err
+		return nil, err
 	}
-	return strings.TrimSpace(stdout.String()), nil
+	return stdout.Bytes(), nil
 }

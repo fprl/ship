@@ -24,9 +24,9 @@ var (
 	operationIDPattern = regexp.MustCompile(`^op_[a-z2-7]+$`)
 	digestPattern      = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*:[0-9a-fA-F]{32,}$`)
 	commitPattern      = regexp.MustCompile(`^[0-9a-f]{40}$`)
-	// SourceRequestPattern keys an App's immutable upload ref and, prefixed by
-	// "op_", its operation. One shape serves both so a ref and its operation can
-	// never disagree about identity.
+	// SourceRequestPattern validates the request ID used for an App's immutable
+	// upload ref. Idempotency matches App, action, source request and commit;
+	// operation IDs are allocated independently by the box.
 	SourceRequestPattern = regexp.MustCompile(`^[a-z2-7]{20,64}$`)
 )
 

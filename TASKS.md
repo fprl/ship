@@ -1,4 +1,60 @@
-# Current packet: commit-only transport implementation
+# Current packet: transport truthfulness corrections
+
+**Status:** DONE. `go test ./...`, `go vet ./...` and all three integration
+scripts pass on the proof server after the changes (`vertical-slice.sh`,
+`rollback-reconcile.sh`, `multi-process.sh`). SPEC's P9b byte figures were
+verified against the frozen evidence, not transcribed from memory. Nothing
+pushed upstream: Franco's explicit approval is required.
+
+**Cause:** missing behaviour. SPEC §16 promises the client pre-checks all
+four refused repository shapes, but `internal/source` implements only
+shallow, SHA-256 and dirtiness: a committed submodule checks out as an
+empty directory and an LFS-filtered file stays pointer text, so a build
+can succeed and serve incomplete content (external review, verified
+against the code). Alongside it, three record drifts from the review
+fixes: SPEC §7 still cites the P9 byte figures that proofs/README.md
+records as retracted, SPEC §7/§16 claim orphan upload refs are pruned when
+retention deliberately keeps them (see NEXT), and the
+`SourceRequestPattern` comment still describes the request-keys-the-
+operation coupling pass one removed.
+
+Box-side enforcement of LFS/submodule refusal stays out: SPEC scopes
+those two as client pre-checks (server enforcement is promised for
+SHA-256 only), every push goes through the official client on this
+single-tenant tool, and widening the promise is a §19 decision if that
+assumption ever changes.
+
+**Exit test:** `go test ./...` green with `Inspect` refusing a repository
+containing a committed submodule and one containing an LFS-filtered
+tracked file, each with a named cause; SPEC and code comments state only
+implemented behavior.
+
+## Work
+
+- [x] Client inspection (`internal/source`): refuse committed gitlinks
+  (mode 160000) and tracked files whose git `filter` attribute is `lfs`,
+  each with a named sentinel error and bounded path reporting, matching
+  the existing refusal style.
+- [x] Records: SPEC §7 byte figures corrected to P9b's re-measurement or
+  dropped (never invented); SPEC §7 and §16 orphan-ref wording matched to
+  implemented retention (refs of pruned Versions only; true orphans
+  deferred to `ship gc`); `version_operation.go` identity comment matched
+  to box-allocated operation IDs.
+- [x] Gates plus ladder rerun (deploy path touched), then commit.
+
+## Checks
+
+```sh
+go test ./...
+./integration/vertical-slice.sh
+./integration/rollback-reconcile.sh
+./integration/multi-process.sh
+git diff --check
+```
+
+---
+
+# Closed packet: commit-only transport implementation
 
 **Status:** DONE. `go test ./...` clean and all three integration scripts
 pass on the proof server over the new transport (`vertical-slice.sh`,

@@ -444,10 +444,15 @@ The branch is not authority — it selects the commit and nothing else.
 
 A ref means *source uploaded*. `version.create` means *build requested*.
 Durability begins when `version.create` is accepted and systemd owns the
-unit. An upload ref with no operation is inert and expires under retention.
+unit. An upload ref with no operation is inert. Retention deletes the upload
+ref named by each Version it prunes, then runs ordinary Git maintenance. A ref
+that no Version has ever named survives deliberately so pruning cannot break
+an in-flight push; reclaiming such true orphans is deferred to the `ship gc`
+design in §19.
 
 A first push carries the commit's full reachable history; repeat pushes send
-only what changed (P9 measured 11 MB then 322 KB for a 300-commit tree).
+only what changed (P9b measured 16,793,278 bytes for a first import and 775
+bytes for a one-line follow-up).
 Ship owns no snapshot, ignore or negotiation engine. Git LFS and implicit
 submodule content are out of v0. The named fallback, if standard push
 proves unworkable, is a `git archive HEAD` tar of the same commit through
@@ -989,11 +994,12 @@ the cause and replacement invariant.
   to build it (P9b).
 - **Upload refs are transport state, never product state.** Retention owns
   their lifecycle through one mapping — a Version records the source request
-  ID its ref is keyed by — so pruning is: delete every upload ref no
-  retained Version or live operation names, then run ordinary git
-  maintenance (proven to preserve retained refs and reclaim orphans). Refs
-  never appear in UX; a ref that becomes a second source of truth is a
-  defect.
+  ID its ref is keyed by — so pruning deletes the upload refs named by the
+  Versions it prunes, then runs ordinary git maintenance. A ref no Version
+  has ever named survives deliberately so pruning cannot break an in-flight
+  push; reclaiming such true orphans is deferred to the `ship gc` design in
+  §19. Refs never appear in UX; a ref that becomes a second source of truth is
+  a defect.
 - v0 accepts a full-history first push, and refuses SHA-256 repositories,
   shallow clones, Git LFS and implicit submodule content. SHA-256 rejection
   is server-enforced and proven; the client pre-checks all four for a clear

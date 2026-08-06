@@ -101,6 +101,51 @@ func TestInspectRefusesSHA256Repository(t *testing.T) {
 	}
 }
 
+func TestInspectRefusesCommittedSubmodule(t *testing.T) {
+	repo := committedRepo(t, "tracked.txt")
+	commit := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
+	git(t, repo, "update-index", "--add", "--cacheinfo", "160000,"+commit+",vendor/dep")
+	git(t, repo, "commit", "-qm", "add gitlink")
+	if err := os.MkdirAll(filepath.Join(repo, "vendor", "dep"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := Inspect(repo)
+	if !errors.Is(err, ErrSubmodule) || !strings.Contains(err.Error(), "vendor/dep") ||
+		!strings.Contains(err.Error(), "empty directory") {
+		t.Fatalf("error = %v, want ErrSubmodule naming vendor/dep and its cause", err)
+	}
+}
+
+func TestInspectRefusesLFSFilteredFile(t *testing.T) {
+	repo := committedRepo(t, "tracked.txt")
+	writeFile(t, filepath.Join(repo, ".gitattributes"), "*.bin filter=lfs diff=lfs merge=lfs -text\n")
+	writeFile(t, filepath.Join(repo, "asset.bin"), "binary fixture\n")
+	git(t, repo, "add", ".gitattributes")
+	blob := strings.TrimSpace(git(t, repo, "hash-object", "--no-filters", "-w", "asset.bin"))
+	git(t, repo, "update-index", "--add", "--cacheinfo", "100644,"+blob+",asset.bin")
+	tree := strings.TrimSpace(git(t, repo, "write-tree"))
+	parent := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
+	commit := strings.TrimSpace(git(t, repo, "commit-tree", tree, "-p", parent, "-m", "add lfs file"))
+	git(t, repo, "update-ref", "HEAD", commit)
+
+	_, err := Inspect(repo)
+	if !errors.Is(err, ErrLFS) || !strings.Contains(err.Error(), "asset.bin") ||
+		!strings.Contains(err.Error(), "pointer text") {
+		t.Fatalf("error = %v, want ErrLFS naming asset.bin and its cause", err)
+	}
+}
+
+func TestInspectAllowsUnmatchedLFSAttribute(t *testing.T) {
+	repo := committedRepo(t, "tracked.txt")
+	writeFile(t, filepath.Join(repo, ".gitattributes"), "*.bin filter=lfs diff=lfs merge=lfs -text\n")
+	git(t, repo, "add", ".gitattributes")
+	git(t, repo, "commit", "-qm", "add unmatched lfs rule")
+	if _, err := Inspect(repo); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestInspectRefusesRepositoryWithNoCommits(t *testing.T) {
 	repo := t.TempDir()
 	git(t, repo, "init", "-q")
