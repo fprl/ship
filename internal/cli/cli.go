@@ -2,10 +2,12 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"sort"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -21,6 +23,7 @@ type CLI struct {
 	KnownHosts string            `name:"known-hosts" env:"SHIP_KNOWN_HOSTS" help:"pinned known_hosts file"`
 	Identity   string            `name:"identity" env:"SHIP_IDENTITY" help:"product private key"`
 	App        AppCommand        `cmd:"app"`
+	Resource   ResourceCommand   `cmd:"resource"`
 	Version    VersionCommand    `cmd:"version"`
 	Deploy     DeployCommand     `cmd:"deploy"`
 	Rollback   RollbackCommand   `cmd:"rollback"`
@@ -37,6 +40,40 @@ type AppCreateCommand struct {
 	JSON bool   `help:"render JSON"`
 }
 type AppInspectCommand struct {
+	Name string `arg:""`
+	JSON bool   `help:"render JSON"`
+}
+type ResourceCommand struct {
+	Create  ResourceCreateCommand  `cmd:"create"`
+	List    ResourceListCommand    `cmd:"list"`
+	Inspect ResourceInspectCommand `cmd:"inspect"`
+	Grant   ResourceGrantCommand   `cmd:"grant"`
+	Revoke  ResourceRevokeCommand  `cmd:"revoke"`
+	Remove  ResourceRemoveCommand  `cmd:"remove"`
+}
+type ResourceCreateCommand struct {
+	Kind string `arg:""`
+	Name string `arg:""`
+	JSON bool   `help:"render JSON"`
+}
+type ResourceListCommand struct {
+	JSON bool `help:"render JSON"`
+}
+type ResourceInspectCommand struct {
+	Name string `arg:""`
+	JSON bool   `help:"render JSON"`
+}
+type ResourceGrantCommand struct {
+	Name string `arg:""`
+	App  string `name:"app"`
+	JSON bool   `help:"render JSON"`
+}
+type ResourceRevokeCommand struct {
+	Name string `arg:""`
+	App  string `name:"app"`
+	JSON bool   `help:"render JSON"`
+}
+type ResourceRemoveCommand struct {
 	Name string `arg:""`
 	JSON bool   `help:"render JSON"`
 }
@@ -181,6 +218,16 @@ func Execute(args []string, in io.Reader, out, errOut io.Writer) error {
 		}
 		return transportErr
 	}
+	if strings.HasPrefix(ctx.Command(), "resource ") {
+		action, _, actionArgs, jsonOutput := commandInfo(&model, ctx.Command())
+		result, transportErr := client.RunResource(client.Config{Target: model.Target, KnownHosts: model.KnownHosts, Identity: model.Identity}, action, actionArgs)
+		if result.Raw != nil {
+			if err := render(out, result, jsonOutput, action); err != nil {
+				return err
+			}
+		}
+		return transportErr
+	}
 	action, app, actionArgs, jsonOutput := commandInfo(&model, ctx.Command())
 	req, err := client.NewRequest(action, app, actionArgs)
 	if err != nil {
@@ -216,6 +263,18 @@ func commandInfo(c *CLI, command string) (string, string, any, bool) {
 		return "app.inspect", c.App.Inspect.Name, protocol.AppInspectArgs{Name: c.App.Inspect.Name}, c.App.Inspect.JSON
 	case strings.HasPrefix(command, "operation inspect"):
 		return "operation.inspect", "", protocol.OperationInspectArgs{Operation: c.Operation.Inspect.Operation}, c.Operation.Inspect.JSON
+	case strings.HasPrefix(command, "resource create"):
+		return "resource.create", "", protocol.ResourceCreateArgs{Kind: c.Resource.Create.Kind, Name: c.Resource.Create.Name}, c.Resource.Create.JSON
+	case strings.HasPrefix(command, "resource list"):
+		return "resource.list", "", protocol.ResourceListArgs{}, c.Resource.List.JSON
+	case strings.HasPrefix(command, "resource inspect"):
+		return "resource.inspect", "", protocol.ResourceInspectArgs{Name: c.Resource.Inspect.Name}, c.Resource.Inspect.JSON
+	case strings.HasPrefix(command, "resource grant"):
+		return "resource.grant", "", protocol.ResourceGrantArgs{Name: c.Resource.Grant.Name, App: c.Resource.Grant.App}, c.Resource.Grant.JSON
+	case strings.HasPrefix(command, "resource revoke"):
+		return "resource.revoke", "", protocol.ResourceRevokeArgs{Name: c.Resource.Revoke.Name, App: c.Resource.Revoke.App}, c.Resource.Revoke.JSON
+	case strings.HasPrefix(command, "resource remove"):
+		return "resource.remove", "", protocol.ResourceRemoveArgs{Name: c.Resource.Remove.Name}, c.Resource.Remove.JSON
 	default:
 		return "", "", struct{}{}, false
 	}
@@ -274,8 +333,81 @@ func render(w io.Writer, result client.Result, jsonOutput bool, action string) e
 			}
 			return renderOperation(w, value.(protocol.OperationInspectResult))
 		}
+		if strings.HasPrefix(action, "resource.") {
+			return renderResource(w, action, response.Result)
+		}
 	}
 	return fmt.Errorf("invalid typed result")
+}
+
+type resourceWire struct {
+	ID     string            `json:"id"`
+	Name   string            `json:"name"`
+	Kind   string            `json:"kind"`
+	Policy map[string]string `json:"policy"`
+	Grants []string          `json:"grants"`
+}
+
+type resourceListWire struct {
+	Resources []resourceWire `json:"resources"`
+}
+
+func renderResource(w io.Writer, action string, raw []byte) error {
+	if action == "resource.list" {
+		var result resourceListWire
+		if err := json.Unmarshal(raw, &result); err != nil {
+			return fmt.Errorf("invalid resource.list result: %w", err)
+		}
+		return renderResourceList(w, result.Resources)
+	}
+	var result resourceWire
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return fmt.Errorf("invalid %s result: %w", action, err)
+	}
+	if action == "resource.remove" && result.ID == "" && result.Name != "" {
+		_, err := fmt.Fprintf(w, "removed: %s\n", result.Name)
+		return err
+	}
+	if result.ID == "" || result.Name == "" || result.Kind == "" {
+		return fmt.Errorf("invalid %s result", action)
+	}
+	return renderResourceInspect(w, result)
+}
+
+func renderResourceList(w io.Writer, resources []resourceWire) error {
+	t := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
+	if _, err := fmt.Fprintln(t, "ID\tNAME\tKIND\tGRANTS"); err != nil {
+		return err
+	}
+	for _, resource := range resources {
+		if _, err := fmt.Fprintf(t, "%s\t%s\t%s\t%s\n", resource.ID, resource.Name, resource.Kind, strings.Join(resource.Grants, ",")); err != nil {
+			return err
+		}
+	}
+	return t.Flush()
+}
+
+func renderResourceInspect(w io.Writer, resource resourceWire) error {
+	if _, err := fmt.Fprintf(w, "id: %s\nname: %s\nkind: %s\n", resource.ID, resource.Name, resource.Kind); err != nil {
+		return err
+	}
+	keys := make([]string, 0, len(resource.Policy))
+	for key := range resource.Policy {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		value := resource.Policy[key]
+		if _, err := fmt.Fprintf(w, "policy: %s=%s\n", key, value); err != nil {
+			return err
+		}
+	}
+	for _, app := range resource.Grants {
+		if _, err := fmt.Fprintf(w, "grant: %s\n", app); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func renderVersionList(w io.Writer, result protocol.VersionListResult) error {

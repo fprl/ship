@@ -255,7 +255,7 @@ func execute(root, operationID string, req records.OperationRequest) (operationP
 			SourceCommit: req.Commit, SourceRequest: req.SourceRequest,
 			ClientVersion: clientVersion, ImageDigest: imageDigest,
 			Processes: processes, Routes: routes,
-			Vars: cloneVars(m.Vars),
+			Vars: cloneVars(m.Vars), Bindings: cloneVars(m.Bindings),
 		}
 		v.SpecDigest, err = records.VersionSpecDigest(v)
 		if err != nil {

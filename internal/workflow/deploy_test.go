@@ -29,7 +29,7 @@ func TestDeployOrdersReadinessBeforeCommitAndActivationAfterPointer(t *testing.T
 	old := saveWorkflowHooks()
 	t.Cleanup(func() { restoreWorkflowHooks(old) })
 	FindManaged = func(string) ([]shipruntime.ManagedContainer, error) { return nil, nil }
-	CreateProcessContainer = func(records.Version, string) (string, error) {
+	CreateProcessContainer = func(string, records.Version, string) (string, error) {
 		events = append(events, "create")
 		return "candidate", nil
 	}
@@ -86,7 +86,7 @@ func TestDeployCandidateFailureLeavesCurrentAndRemovesCandidateOnly(t *testing.T
 	old := saveWorkflowHooks()
 	t.Cleanup(func() { restoreWorkflowHooks(old) })
 	FindManaged = func(string) ([]shipruntime.ManagedContainer, error) { return nil, nil }
-	CreateProcessContainer = func(records.Version, string) (string, error) { return "candidate", nil }
+	CreateProcessContainer = func(string, records.Version, string) (string, error) { return "candidate", nil }
 	ObservedPort = func(string, int) (int, error) { return 18080, nil }
 	ReadinessGate = func(records.Version, string, string, int) error { return errors.New("unhealthy") }
 	removed := ""
@@ -124,7 +124,7 @@ func TestDeployActivationFailureRollsBackToValidParent(t *testing.T) {
 		return []shipruntime.ManagedContainer{exact}, nil
 	}
 	created := false
-	CreateProcessContainer = func(records.Version, string) (string, error) { created = true; return "created", nil }
+	CreateProcessContainer = func(string, records.Version, string) (string, error) { created = true; return "created", nil }
 	ObservedPort = func(string, int) (int, error) { return 18080, nil }
 	ReadinessGate = func(records.Version, string, string, int) error { return nil }
 	CompileProjection = func([]edge.AppInput) ([]byte, error) { return []byte(`{"ok":true}`), nil }
@@ -170,7 +170,7 @@ func TestDeployActivationFailureWithoutParentKeepsCommittedSelection(t *testing.
 	old := saveWorkflowHooks()
 	t.Cleanup(func() { restoreWorkflowHooks(old) })
 	FindManaged = func(string) ([]shipruntime.ManagedContainer, error) { return nil, nil }
-	CreateProcessContainer = func(records.Version, string) (string, error) { return "candidate", nil }
+	CreateProcessContainer = func(string, records.Version, string) (string, error) { return "candidate", nil }
 	ObservedPort = func(string, int) (int, error) { return 18080, nil }
 	ReadinessGate = func(records.Version, string, string, int) error { return nil }
 	CompileProjection = func([]edge.AppInput) ([]byte, error) { return []byte(`{"ok":true}`), nil }
@@ -227,7 +227,7 @@ func TestRollbackReusesWarmParentAndPublishesFreshDeployment(t *testing.T) {
 		return []shipruntime.ManagedContainer{exact}, nil
 	}
 	created := 0
-	CreateProcessContainer = func(records.Version, string) (string, error) {
+	CreateProcessContainer = func(string, records.Version, string) (string, error) {
 		created++
 		return "unexpected", nil
 	}
@@ -274,7 +274,7 @@ func TestRollbackWithoutCurrentOrParentRefusesBeforeRuntimeEffects(t *testing.T)
 				t.Fatal("runtime was observed before rollback refusal")
 				return nil, nil
 			}
-			CreateProcessContainer = func(records.Version, string) (string, error) {
+			CreateProcessContainer = func(string, records.Version, string) (string, error) {
 				t.Fatal("container was created before rollback refusal")
 				return "", nil
 			}
@@ -341,7 +341,7 @@ func TestWatchServingRequiresEveryUniqueRoute(t *testing.T) {
 }
 
 type workflowHooks struct {
-	create   func(records.Version, string) (string, error)
+	create   func(string, records.Version, string) (string, error)
 	port     func(string, int) (int, error)
 	ready    func(records.Version, string, string, int) error
 	image    func(string) bool

@@ -66,6 +66,21 @@ func reconcileApp(root string, app records.App, box manifest.BoxConfig) {
 		logReconcileDegraded(app.ID, "current Version is unavailable", err)
 		return
 	}
+	if err := shipruntime.ValidateBindings(root, version); err != nil {
+		managed, observeErr := FindManaged(app.ID)
+		if observeErr != nil {
+			logReconcileDegraded(app.ID, "current Version start refused after Resource grant revalidation; existing executions could not be observed", fmt.Errorf("%v: %w", err, observeErr))
+			return
+		}
+		running := 0
+		for _, item := range managed {
+			if item.Running {
+				running++
+			}
+		}
+		log.Printf("ship reconcile: degraded App=%s: %v; existing running executions observed=%d and retained", app.ID, err, running)
+		return
+	}
 
 	managed, err := FindManaged(app.ID)
 	if err != nil {
@@ -127,7 +142,7 @@ func reconcileApp(root string, app records.App, box manifest.BoxConfig) {
 		currentContainer := currentContainers[process.Name]
 		if currentContainer == "" {
 			var ensureErr error
-			currentContainer, _, ensureErr = ensureProcessContainer(version, process.Name, usable)
+			currentContainer, _, ensureErr = ensureProcessContainer(root, version, process.Name, usable)
 			if ensureErr != nil {
 				logReconcileDegraded(app.ID, "current execution could not be created", ensureErr)
 				continue

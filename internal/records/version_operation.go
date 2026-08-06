@@ -50,6 +50,7 @@ type ExecutionSpec struct {
 	Processes   []Process         `json:"processes"`
 	Routes      []Route           `json:"routes"`
 	Vars        map[string]string `json:"vars"`
+	Bindings    map[string]string `json:"bindings"`
 }
 
 type Route struct {
@@ -74,6 +75,7 @@ type Version struct {
 	Processes     []Process          `json:"processes"`
 	Routes        []Route            `json:"routes"`
 	Vars          map[string]string  `json:"vars"`
+	Bindings      map[string]string  `json:"bindings"`
 	SpecDigest    string             `json:"spec_digest"`
 }
 
@@ -95,7 +97,7 @@ func VersionSpecDigest(v Version) (string, error) {
 		}
 		return routes[i].Process < routes[j].Process
 	})
-	value := ExecutionSpec{ImageDigest: v.ImageDigest, Processes: processes, Routes: routes, Vars: v.Vars}
+	value := ExecutionSpec{ImageDigest: v.ImageDigest, Processes: processes, Routes: routes, Vars: v.Vars, Bindings: v.Bindings}
 	b, err := encodeRecord(value)
 	if err != nil {
 		return "", err
@@ -178,8 +180,16 @@ func validateVersion(v Version) error {
 		routePairs[pair] = r.Name
 	}
 	for k := range v.Vars {
-		if k == "" {
-			return errors.New("invalid Version variable name")
+		if !envNamePattern.MatchString(k) {
+			return fmt.Errorf("invalid Version variable name %q", k)
+		}
+	}
+	for k, resource := range v.Bindings {
+		if !envNamePattern.MatchString(k) || !validSlug(resource) {
+			return fmt.Errorf("invalid Version binding %q=%q", k, resource)
+		}
+		if _, exists := v.Vars[k]; exists {
+			return fmt.Errorf("Version variable and binding collide at %q", k)
 		}
 	}
 	d, err := VersionSpecDigest(v)

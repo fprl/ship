@@ -30,6 +30,10 @@ func testApp() App {
 	return App{Schema: 1, ID: "a_shop", Name: "shop", CreatedAt: protocol.NewTimestamp(testTime()), Creator: "m_alice", Sponsor: "m_alice"}
 }
 
+func testResource() Resource {
+	return Resource{Schema: 1, ID: "r_shop-db", Name: "shop-db", Kind: "sqlite", Policy: map[string]string{}, Grants: []string{"a_shop"}}
+}
+
 func TestRecordAndProtocolResultUseIdenticalCreatedAtEncoding(t *testing.T) {
 	instant := time.Date(2026, 8, 4, 12, 0, 0, 123456780, time.UTC)
 	app := App{Schema: 1, ID: "a_shop", Name: "shop", CreatedAt: protocol.NewTimestamp(instant), Creator: "m_alice", Sponsor: "m_alice"}
@@ -198,6 +202,53 @@ func TestVersionRoundTripDigestAndImmutableAllocation(t *testing.T) {
 	}
 	if d2, _ := VersionSpecDigest(v); d2 != v.SpecDigest {
 		t.Fatalf("digest is not stable")
+	}
+}
+
+func TestResourceRoundTripAndGrantMutations(t *testing.T) {
+	root := t.TempDir()
+	r := testResource()
+	if err := CreateResource(root, r); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "resources", r.ID, "data", "database.sqlite")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := LoadResource(root, r.Name); err != nil || !reflect.DeepEqual(got, r) {
+		t.Fatalf("resource = %#v, %v", got, err)
+	}
+	if err := GrantResource(root, r.Name, "a_api"); err != nil {
+		t.Fatal(err)
+	}
+	if err := RevokeResource(root, r.Name, "a_shop"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadResource(root, r.Name)
+	if err != nil || !reflect.DeepEqual(got.Grants, []string{"a_api"}) {
+		t.Fatalf("grants = %#v, %v", got.Grants, err)
+	}
+	resources, err := ListResources(root)
+	if err != nil || len(resources) != 1 || resources[0].Name != r.Name {
+		t.Fatalf("resources = %#v, %v", resources, err)
+	}
+}
+
+func TestResourceStrictValidationAndVersionBindings(t *testing.T) {
+	r := testResource()
+	r.Grants = []string{"a_shop", "a_shop"}
+	if err := validateResource(r); err == nil {
+		t.Fatal("duplicate grant accepted")
+	}
+	v := testVersion()
+	v.Bindings = map[string]string{"DB": "shop-db"}
+	v.SpecDigest, _ = VersionSpecDigest(v)
+	if err := validateVersion(v); err != nil {
+		t.Fatal(err)
+	}
+	v.Bindings["A"] = "other"
+	v.SpecDigest, _ = VersionSpecDigest(v)
+	if err := validateVersion(v); err == nil {
+		t.Fatal("binding and variable collision accepted")
 	}
 }
 

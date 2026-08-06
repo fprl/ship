@@ -1,0 +1,77 @@
+package gateway
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"strings"
+	"testing"
+
+	"ship/internal/protocol"
+	"ship/internal/records"
+	"ship/internal/version"
+	"ship/internal/workflow"
+)
+
+func TestResourceGatewayDispatchLifecycleAndAuthorization(t *testing.T) {
+	root := t.TempDir()
+	setupApp(t, root)
+
+	created := run(t, "m_bootstrap", request(t, "resource.create", "", protocol.ResourceCreateArgs{Kind: "volume", Name: "shared-files"}))
+	if !created.OK {
+		t.Fatalf("resource.create = %#v", created)
+	}
+	var resource records.Resource
+	if err := json.Unmarshal(created.Result, &resource); err != nil || resource.Name != "shared-files" || resource.Kind != "volume" {
+		t.Fatalf("created Resource = %s, err=%v", created.Result, err)
+	}
+
+	granted := run(t, "m_bootstrap", request(t, "resource.grant", "", protocol.ResourceGrantArgs{Name: "shared-files", App: "a_demo"}))
+	if !granted.OK {
+		t.Fatalf("resource.grant = %#v", granted)
+	}
+	refused := run(t, "m_bootstrap", request(t, "resource.remove", "", protocol.ResourceRemoveArgs{Name: "shared-files"}))
+	if refused.OK || !strings.Contains(refused.Error.Message, "still grants App") {
+		t.Fatalf("resource.remove with grant = %#v", refused)
+	}
+	if revoked := run(t, "m_bootstrap", request(t, "resource.revoke", "", protocol.ResourceRevokeArgs{Name: "shared-files", App: "a_demo"})); !revoked.OK {
+		t.Fatalf("resource.revoke = %#v", revoked)
+	}
+	if removed := run(t, "m_bootstrap", request(t, "resource.remove", "", protocol.ResourceRemoveArgs{Name: "shared-files"})); !removed.OK {
+		t.Fatalf("resource.remove = %#v", removed)
+	}
+
+	unauthorized := run(t, "m_missing", request(t, "resource.create", "", protocol.ResourceCreateArgs{Kind: "volume", Name: "not-created"}))
+	if unauthorized.OK || unauthorized.Error.Code != protocol.CodeUnauthorized {
+		t.Fatalf("unauthorized resource.create = %#v", unauthorized)
+	}
+}
+
+func TestVersionBindingValidationNamesCausesBeforePersistence(t *testing.T) {
+	root := t.TempDir()
+	setupApp(t, root)
+	if _, err := workflow.CreateResource(root, "sqlite", "shop-db"); err != nil {
+		t.Fatal(err)
+	}
+	oldGitRun := version.GitRun
+	t.Cleanup(func() { version.GitRun = oldGitRun })
+	version.GitRun = func(_ context.Context, _ string, _ []string, _ io.Reader, _ ...string) ([]byte, error) {
+		return []byte("app = \"demo\"\nbox = \"proof.example\"\n[bindings]\nDB = \"shop-db\"\n"), nil
+	}
+
+	err := validateVersionBindings(root, "unused-repo", strings.Repeat("a", 40), "a_demo")
+	if !errors.Is(err, errBindingResourceNotGranted) || !strings.Contains(err.Error(), "requires Resource") {
+		t.Fatalf("ungranted binding error = %v", err)
+	}
+	if _, err := workflow.GrantResource(root, "shop-db", "a_demo"); err != nil {
+		t.Fatal(err)
+	}
+	version.GitRun = func(_ context.Context, _ string, _ []string, _ io.Reader, _ ...string) ([]byte, error) {
+		return []byte("app = \"demo\"\nbox = \"proof.example\"\n[vars]\nDB = \"value\"\n[bindings]\nDB = \"shop-db\"\n"), nil
+	}
+	err = validateVersionBindings(root, "unused-repo", strings.Repeat("a", 40), "a_demo")
+	if !errors.Is(err, errBindingNamespaceCollision) || !strings.Contains(err.Error(), "collides") {
+		t.Fatalf("collision binding error = %v", err)
+	}
+}

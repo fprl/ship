@@ -3,6 +3,7 @@ package gateway
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
@@ -11,9 +12,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"sort"
 	"strings"
 	"time"
 
+	"github.com/pelletier/go-toml/v2"
 	"ship/internal/protocol"
 	"ship/internal/records"
 	"ship/internal/runtime"
@@ -177,9 +181,75 @@ func dispatch(root string, member records.Member, req protocol.Request) protocol
 		return inspectVersion(root, req.RequestID, req.App, args.Version)
 	case "deployment.list":
 		return listDeployments(root, req.RequestID, req.App)
+	case "resource.create":
+		args := req.TypedArgs().(*protocol.ResourceCreateArgs)
+		resource, err := workflow.CreateResource(root, args.Kind, args.Name)
+		return resourceResponse(req.RequestID, "create Resource", resource, err)
+	case "resource.list":
+		resources, err := workflow.ListResources(root)
+		if err != nil {
+			return resourceError(req.RequestID, "list Resources", err)
+		}
+		return protocol.NewResult(req.RequestID, struct {
+			Resources []records.Resource `json:"resources"`
+		}{Resources: resources})
+	case "resource.inspect":
+		args := req.TypedArgs().(*protocol.ResourceInspectArgs)
+		resource, err := workflow.InspectResource(root, args.Name)
+		if err != nil {
+			return resourceError(req.RequestID, "inspect Resource", err)
+		}
+		return protocol.NewResult(req.RequestID, struct {
+			Resource records.Resource `json:"resource"`
+		}{Resource: resource})
+	case "resource.grant":
+		args := req.TypedArgs().(*protocol.ResourceGrantArgs)
+		resource, err := workflow.GrantResource(root, args.Name, args.App)
+		return resourceResponse(req.RequestID, "grant Resource", resource, err)
+	case "resource.revoke":
+		args := req.TypedArgs().(*protocol.ResourceRevokeArgs)
+		resource, err := workflow.RevokeResource(root, args.Name, args.App)
+		return resourceResponse(req.RequestID, "revoke Resource", resource, err)
+	case "resource.remove":
+		args := req.TypedArgs().(*protocol.ResourceRemoveArgs)
+		if err := workflow.RemoveResource(root, args.Name); err != nil {
+			return resourceError(req.RequestID, "remove Resource", err)
+		}
+		return protocol.NewResult(req.RequestID, struct {
+			Name string `json:"name"`
+		}{Name: args.Name})
 	default:
 		return failure(req.RequestID, protocol.CodeUnsupported, "action is not supported")
 	}
+}
+
+func resourceResponse(requestID, operation string, resource records.Resource, err error) protocol.Response {
+	if err != nil {
+		return resourceError(requestID, operation, err)
+	}
+	return protocol.NewResult(requestID, resource)
+}
+
+func resourceError(requestID, operation string, err error) protocol.Response {
+	code := protocol.CodeProtocolViolation
+	message := fmt.Sprintf("could not %s", operation)
+	switch {
+	case errors.Is(err, records.ErrAlreadyExists):
+		code, message = protocol.CodeAlreadyExists, "Resource already exists"
+	case errors.Is(err, records.ErrNotFound):
+		code, message = protocol.CodeNotFound, "Resource or App not found"
+	case errors.Is(err, workflow.ErrResourceAlreadyGranted):
+		code, message = protocol.CodeAlreadyExists, err.Error()
+	case errors.Is(err, workflow.ErrResourceNotGranted):
+		code, message = protocol.CodeNotFound, err.Error()
+	case errors.Is(err, workflow.ErrResourceHasGrants):
+		code, message = protocol.CodeProtocolViolation, err.Error()
+	case strings.Contains(err.Error(), "invalid Resource name"):
+		code, message = protocol.CodeInvalidName, err.Error()
+	case strings.Contains(err.Error(), "not found") && strings.Contains(err.Error(), "App"):
+		code, message = protocol.CodeNotFound, err.Error()
+	}
+	return failure(requestID, code, message)
 }
 
 func requireApp(root, app string) (records.App, error) {
@@ -309,6 +379,19 @@ func createVersion(root string, member records.Member, req protocol.Request, arg
 		}
 		return failure(req.RequestID, protocol.CodeProtocolViolation, "could not inspect uploaded source")
 	}
+	if err := validateVersionBindings(root, repo, bound, appID); err != nil {
+		var refusal *bindingRefusalError
+		if errors.As(err, &refusal) {
+			code := protocol.CodeProtocolViolation
+			if errors.Is(err, errBindingResourceNotFound) {
+				code = protocol.CodeNotFound
+			} else if errors.Is(err, errBindingResourceNotGranted) {
+				code = protocol.CodeUnauthorized
+			}
+			return failure(req.RequestID, code, refusal.Error())
+		}
+		return failure(req.RequestID, protocol.CodeProtocolViolation, "could not inspect Version Resource bindings")
+	}
 	// The repository check is outside the lock because EnsureAppRepo takes the
 	// same App lock. Recheck the idempotency key after it, then create the
 	// server-allocated operation while still holding the lock.
@@ -328,6 +411,84 @@ func createVersion(root string, member records.Member, req protocol.Request, arg
 		return failure(req.RequestID, protocol.CodeProtocolViolation, "could not create operation")
 	}
 	return response
+}
+
+var versionEnvironmentName = regexp.MustCompile(`^[A-Z_][A-Z0-9_]*$`)
+
+var (
+	errBindingResourceNotFound   = errors.New("Version binding Resource not found")
+	errBindingResourceNotGranted = errors.New("Version binding Resource is not granted")
+	errBindingNamespaceCollision = errors.New("Version binding collides with a variable")
+)
+
+type bindingRefusalError struct {
+	binding  string
+	resource string
+	app      string
+	cause    error
+}
+
+func (e *bindingRefusalError) Error() string {
+	switch e.cause {
+	case errBindingResourceNotFound:
+		return fmt.Sprintf("version.create refused: binding %s names unknown Resource %q", e.binding, e.resource)
+	case errBindingResourceNotGranted:
+		return fmt.Sprintf("version.create refused: binding %s requires Resource %q to grant App %q", e.binding, e.resource, e.app)
+	case errBindingNamespaceCollision:
+		return fmt.Sprintf("version.create refused: binding %s collides with a variable of the same name", e.binding)
+	default:
+		return fmt.Sprintf("version.create refused: binding %s is invalid", e.binding)
+	}
+}
+
+func (e *bindingRefusalError) Unwrap() error { return e.cause }
+
+type bindingManifest struct {
+	Vars     map[string]string `toml:"vars"`
+	Bindings map[string]string `toml:"bindings"`
+}
+
+func validateVersionBindings(root, repo, commit, appID string) error {
+	data, err := version.GitRun(context.Background(), repo, nil, nil, "show", commit+":app.toml")
+	if err != nil {
+		return fmt.Errorf("read app.toml from commit: %w", err)
+	}
+	var manifest bindingManifest
+	if err := toml.Unmarshal(data, &manifest); err != nil {
+		return fmt.Errorf("parse app.toml Resource bindings: %w", err)
+	}
+	keys := make([]string, 0, len(manifest.Bindings))
+	for key := range manifest.Bindings {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, binding := range keys {
+		resourceName := manifest.Bindings[binding]
+		if _, exists := manifest.Vars[binding]; exists {
+			return &bindingRefusalError{binding: binding, resource: resourceName, app: appID, cause: errBindingNamespaceCollision}
+		}
+		if !versionEnvironmentName.MatchString(binding) || records.ResourceID(resourceName) == "" {
+			return fmt.Errorf("version.create refused: binding %q must use an environment name and name a lowercase Resource", binding)
+		}
+		resource, err := workflow.InspectResource(root, resourceName)
+		if errors.Is(err, records.ErrNotFound) {
+			return &bindingRefusalError{binding: binding, resource: resourceName, app: appID, cause: errBindingResourceNotFound}
+		}
+		if err != nil {
+			return fmt.Errorf("load Resource %q for binding %s: %w", resourceName, binding, err)
+		}
+		granted := false
+		for _, grant := range resource.Grants {
+			if grant == appID {
+				granted = true
+				break
+			}
+		}
+		if !granted {
+			return &bindingRefusalError{binding: binding, resource: resourceName, app: appID, cause: errBindingResourceNotGranted}
+		}
+	}
+	return nil
 }
 
 func findVersionOperation(root, appID, sourceRequest, commit string) (records.OperationRequest, bool, error) {

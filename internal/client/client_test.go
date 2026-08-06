@@ -78,6 +78,24 @@ func TestDoUsesPinnedSSHAndReadsOneResponse(t *testing.T) {
 	}
 }
 
+func TestRunResourceSendsBodylessAction(t *testing.T) {
+	response := `{"protocol":1,"request_id":"response","ok":true,"result":{"name":"db"}}`
+	ssh := filepath.Join(t.TempDir(), "ssh")
+	if err := os.WriteFile(ssh, []byte("#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '"+response+"'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	oldPath := SSHCommandPath
+	SSHCommandPath = ssh
+	t.Cleanup(func() { SSHCommandPath = oldPath })
+	result, err := RunResource(Config{Target: "root@example", KnownHosts: "known_hosts", Identity: "identity"}, "resource.remove", protocol.ResourceRemoveArgs{Name: "db"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(result.Raw) != response || result.Response.RequestID != "response" {
+		t.Fatalf("result = %#v", result)
+	}
+}
+
 func TestRunVersionCreateFakeSSHSuccess(t *testing.T) {
 	repo := fakeVersionRepo(t)
 	setupReceiveRepo(t)

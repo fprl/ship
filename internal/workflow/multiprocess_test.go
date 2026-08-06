@@ -34,7 +34,7 @@ func TestMultiProcessDeployOrdersRoutesWorkersAndCommit(t *testing.T) {
 			managedProcess(target, "target-web", "web"), managedProcess(target, "target-api", "api"), deadWorker,
 		}, nil
 	}
-	CreateProcessContainer = func(v records.Version, process string) (string, error) {
+	CreateProcessContainer = func(_ string, v records.Version, process string) (string, error) {
 		name := v.ID + "-" + process
 		events = append(events, "create:"+process)
 		return name, nil
@@ -87,7 +87,7 @@ func TestMultiProcessCandidateFailureRemovesOnlyFreshContainers(t *testing.T) {
 	t.Cleanup(func() { restoreWorkflowHooks(old) })
 	FindManaged = func(string) ([]shipruntime.ManagedContainer, error) { return nil, nil }
 	created := []string{}
-	CreateProcessContainer = func(_ records.Version, process string) (string, error) {
+	CreateProcessContainer = func(_ string, _ records.Version, process string) (string, error) {
 		name := "fresh-" + process
 		created = append(created, name)
 		return name, nil
@@ -135,7 +135,7 @@ func TestMultiProcessWorkerFailureCommitsAndRollbackRecreatesParentWorker(t *tes
 			return []shipruntime.ManagedContainer{managedProcess(target, "target-web", "web"), managedProcess(target, "target-api", "api")}, nil
 		}
 	}
-	CreateProcessContainer = func(v records.Version, process string) (string, error) { return v.ID + "-" + process, nil }
+	CreateProcessContainer = func(_ string, v records.Version, process string) (string, error) { return v.ID + "-" + process, nil }
 	ObservedPort = func(string, int) (int, error) { return 18080, nil }
 	ReadinessGate = func(_ records.Version, process, _ string, _ int) error {
 		if process == "worker" {
@@ -213,7 +213,7 @@ func TestMultiProcessReconcileEnsuresEveryProcessIndependently(t *testing.T) {
 		}
 		return []shipruntime.ManagedContainer{managedProcess(target, "v-2-web", "web"), managedProcess(target, "v-2-api", "api"), managedProcess(target, "v-2-worker", "worker")}, nil
 	}
-	CreateProcessContainer = func(_ records.Version, process string) (string, error) {
+	CreateProcessContainer = func(_ string, _ records.Version, process string) (string, error) {
 		created = append(created, process)
 		return "v-2-" + process, nil
 	}
@@ -260,14 +260,14 @@ func TestEnsureProcessContainerRemovesExitedDeterministicNameBeforeCreate(t *tes
 	t.Cleanup(func() { restoreWorkflowHooks(old) })
 	events := []string{}
 	RemoveExecution = func(name string) error { events = append(events, "remove:"+name); return nil }
-	CreateProcessContainer = func(records.Version, string) (string, error) {
+	CreateProcessContainer = func(string, records.Version, string) (string, error) {
 		events = append(events, "create")
 		return "new", nil
 	}
 	dead := shipruntime.ManagedContainer{ID: "dead", Name: shipruntime.ContainerName(v, "worker"), Labels: map[string]string{
 		"ship.managed": "true", "ship.app": v.App, "ship.version": v.ID, "ship.process": "worker", "ship.spec": v.SpecDigest,
 	}}
-	name, fresh, err := ensureProcessContainer(v, "worker", []shipruntime.ManagedContainer{dead})
+	name, fresh, err := ensureProcessContainer("", v, "worker", []shipruntime.ManagedContainer{dead})
 	if err != nil || name != "new" || !fresh || !reflect.DeepEqual(events, []string{"remove:dead", "create"}) {
 		t.Fatalf("ensure exited worker: name=%q fresh=%v events=%v err=%v", name, fresh, events, err)
 	}
@@ -279,14 +279,14 @@ func TestEnsureProcessContainerReusesRunningExactMatch(t *testing.T) {
 	t.Cleanup(func() { restoreWorkflowHooks(old) })
 	removed, created := false, false
 	RemoveExecution = func(string) error { removed = true; return nil }
-	CreateProcessContainer = func(records.Version, string) (string, error) {
+	CreateProcessContainer = func(string, records.Version, string) (string, error) {
 		created = true
 		return "new", nil
 	}
 	running := shipruntime.ManagedContainer{ID: "running", Name: shipruntime.ContainerName(v, "worker"), Running: true, Labels: map[string]string{
 		"ship.managed": "true", "ship.app": v.App, "ship.version": v.ID, "ship.process": "worker", "ship.spec": v.SpecDigest,
 	}}
-	name, fresh, err := ensureProcessContainer(v, "worker", []shipruntime.ManagedContainer{running})
+	name, fresh, err := ensureProcessContainer("", v, "worker", []shipruntime.ManagedContainer{running})
 	if err != nil || name != "running" || fresh || removed || created {
 		t.Fatalf("ensure running worker: name=%q fresh=%v removed=%v created=%v err=%v", name, fresh, removed, created, err)
 	}

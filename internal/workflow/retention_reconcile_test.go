@@ -162,12 +162,12 @@ func TestReconcileAndDeployUseIdenticalCreateArgv(t *testing.T) {
 		return nil, nil
 	}
 
-	if _, _, err := candidateSet(v, ""); err != nil {
+	if _, _, err := candidateSet("", v, ""); err != nil {
 		t.Fatal(err)
 	}
 	deployArgv := createArgv[0]
 	createArgv = nil
-	if _, err := CreateProcessContainer(v, v.Processes[0].Name); err != nil {
+	if _, err := CreateProcessContainer("", v, v.Processes[0].Name); err != nil {
 		t.Fatal(err)
 	}
 	if len(createArgv) != 1 || !reflect.DeepEqual(deployArgv, createArgv[0]) {
@@ -223,7 +223,7 @@ func TestReconcileRecreatesMissingCurrentAndKeepsUnhealthyRouteObserved(t *testi
 		}
 		return []shipruntime.ManagedContainer{managedFor(v, created)}, nil
 	}
-	CreateProcessContainer = func(records.Version, string) (string, error) { created = "recreated"; return created, nil }
+	CreateProcessContainer = func(string, records.Version, string) (string, error) { created = "recreated"; return created, nil }
 	ImageExists = func(string) bool { return true }
 	ObservedPort = func(string, int) (int, error) { return 18081, nil }
 	ReadinessGate = func(records.Version, string, string, int) error { return errors.New("health endpoint failed") }
@@ -257,7 +257,7 @@ func TestReconcileMissingCurrentImageLeavesDeadContainerUntouched(t *testing.T) 
 	}
 	ImageExists = func(digest string) bool { return digest == "not-the-current-image" }
 	RemoveExecution = func(name string) error { removed = append(removed, name); return nil }
-	CreateProcessContainer = func(records.Version, string) (string, error) { created = true; return "new", nil }
+	CreateProcessContainer = func(string, records.Version, string) (string, error) { created = true; return "new", nil }
 
 	var output bytes.Buffer
 	oldWriter := log.Writer()
@@ -271,6 +271,64 @@ func TestReconcileMissingCurrentImageLeavesDeadContainerUntouched(t *testing.T) 
 	}
 	if !strings.Contains(output.String(), "current Version image is missing: "+v.ImageDigest) {
 		t.Fatalf("missing image degradation not reported: %q", output.String())
+	}
+}
+
+func TestReconcileReportsRevokedBindingAndRetainsRunningExecution(t *testing.T) {
+	root, base, _ := deployFixture(t, true)
+	resource := records.Resource{Schema: 1, ID: "r_db", Name: "db", Kind: "sqlite", Grants: []string{"a_shop"}}
+	if err := records.CreateResource(root, resource); err != nil {
+		t.Fatal(err)
+	}
+	target := base
+	target.ID = "v_3"
+	target.Bindings = map[string]string{"DATABASE": "db"}
+	var err error
+	target.SpecDigest, err = records.VersionSpecDigest(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := records.CreateVersion(root, target); err != nil {
+		t.Fatal(err)
+	}
+	current := records.Deployment{Schema: 1, ID: "d_2", App: target.App, Version: target.ID, Parent: "d_1", Actor: "m_alice", Sponsor: "m_alice", CreatedAt: protocol.NewTimestamp(time.Now().UTC()), TriggerOperationID: "op_current"}
+	if err := records.CreateDeployment(root, current); err != nil {
+		t.Fatal(err)
+	}
+	if err := records.WriteCurrent(root, target.App, current.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := records.RevokeResource(root, "db", target.App); err != nil {
+		t.Fatal(err)
+	}
+	writeBoxConfig(t, "domain = \"box.example\"\n")
+	old := saveWorkflowHooks()
+	t.Cleanup(func() { restoreWorkflowHooks(old) })
+	managed := managedFor(target, "running")
+	removed, created := false, false
+	FindManaged = func(string) ([]shipruntime.ManagedContainer, error) {
+		return []shipruntime.ManagedContainer{managed}, nil
+	}
+	RemoveExecution = func(string) error { removed = true; return nil }
+	CreateProcessContainer = func(string, records.Version, string) (string, error) { created = true; return "new", nil }
+	ObservedPort = func(string, int) (int, error) { return 18080, nil }
+	ReadinessGate = func(records.Version, string, string, int) error { return nil }
+	CompileProjection = func([]edge.AppInput) ([]byte, error) { return []byte(`{"ok":true}`), nil }
+	ActivateProjection = func(string, []byte) error { return nil }
+
+	var output bytes.Buffer
+	oldWriter := log.Writer()
+	log.SetOutput(&output)
+	t.Cleanup(func() { log.SetOutput(oldWriter) })
+	if err := RunReconcile(root); err != nil {
+		t.Fatal(err)
+	}
+	if removed || created {
+		t.Fatalf("revoked binding changed runtime: removed=%v created=%v", removed, created)
+	}
+	message := output.String()
+	if !strings.Contains(message, `Resource "db" grant for App "a_shop" was revoked`) || !strings.Contains(message, "existing running executions observed=1 and retained") {
+		t.Fatalf("revocation was not reported with retained observation: %q", message)
 	}
 }
 
@@ -291,7 +349,7 @@ func TestReconcilePresentCurrentImageRemovesDeadContainerAndRecreates(t *testing
 	}
 	ImageExists = func(string) bool { return true }
 	RemoveExecution = func(name string) error { removed = append(removed, name); return nil }
-	CreateProcessContainer = func(records.Version, string) (string, error) { created = true; return "new", nil }
+	CreateProcessContainer = func(string, records.Version, string) (string, error) { created = true; return "new", nil }
 	ObservedPort = func(string, int) (int, error) { return 18080, nil }
 	ReadinessGate = func(records.Version, string, string, int) error { return nil }
 	CompileProjection = func([]edge.AppInput) ([]byte, error) { return []byte(`{"ok":true}`), nil }
@@ -371,7 +429,7 @@ func TestReconcileRemovesBrokenCurrentAndRecreatesInOnePass(t *testing.T) {
 		return nil
 	}
 	ImageExists = func(string) bool { return true }
-	CreateProcessContainer = func(records.Version, string) (string, error) {
+	CreateProcessContainer = func(string, records.Version, string) (string, error) {
 		created = true
 		return "recreated", nil
 	}
@@ -481,7 +539,7 @@ func TestDeployRetentionWarningRunsAfterWatchWithoutFailing(t *testing.T) {
 	t.Cleanup(func() { restoreWorkflowHooks(old) })
 	events := []string{}
 	FindManaged = func(string) ([]shipruntime.ManagedContainer, error) { return nil, nil }
-	CreateProcessContainer = func(records.Version, string) (string, error) {
+	CreateProcessContainer = func(string, records.Version, string) (string, error) {
 		events = append(events, "create")
 		return "candidate", nil
 	}

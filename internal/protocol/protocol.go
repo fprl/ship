@@ -22,6 +22,7 @@ const (
 var (
 	commitPattern        = regexp.MustCompile(`^[0-9a-f]{40}$`)
 	sourceRequestPattern = regexp.MustCompile(`^[a-z2-7]{20,64}$`)
+	namePattern          = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
 )
 
 const (
@@ -76,6 +77,25 @@ type VersionInspectArgs struct {
 	Version string `json:"version"`
 }
 type DeploymentListArgs struct{}
+type ResourceCreateArgs struct {
+	Kind string `json:"kind"`
+	Name string `json:"name"`
+}
+type ResourceListArgs struct{}
+type ResourceInspectArgs struct {
+	Name string `json:"name"`
+}
+type ResourceGrantArgs struct {
+	Name string `json:"name"`
+	App  string `json:"app"`
+}
+type ResourceRevokeArgs struct {
+	Name string `json:"name"`
+	App  string `json:"app"`
+}
+type ResourceRemoveArgs struct {
+	Name string `json:"name"`
+}
 
 type ActionArgs interface{ actionArgs() }
 
@@ -88,6 +108,12 @@ func (*OperationInspectArgs) actionArgs() {}
 func (*VersionListArgs) actionArgs()      {}
 func (*VersionInspectArgs) actionArgs()   {}
 func (*DeploymentListArgs) actionArgs()   {}
+func (*ResourceCreateArgs) actionArgs()   {}
+func (*ResourceListArgs) actionArgs()     {}
+func (*ResourceInspectArgs) actionArgs()  {}
+func (*ResourceGrantArgs) actionArgs()    {}
+func (*ResourceRevokeArgs) actionArgs()   {}
+func (*ResourceRemoveArgs) actionArgs()   {}
 
 func (r Request) TypedArgs() ActionArgs { return r.parsedArgs }
 
@@ -165,6 +191,7 @@ type VersionProjection struct {
 	Processes     []VersionProcess  `json:"processes"`
 	Routes        []VersionRoute    `json:"routes"`
 	Vars          map[string]string `json:"vars"`
+	Bindings      map[string]string `json:"bindings"`
 	SpecDigest    string            `json:"spec_digest"`
 }
 type VersionListResult struct {
@@ -390,6 +417,18 @@ func (r *Request) DecodeArgs() error {
 		target = &VersionInspectArgs{}
 	case "deployment.list":
 		target = &DeploymentListArgs{}
+	case "resource.create":
+		target = &ResourceCreateArgs{}
+	case "resource.list":
+		target = &ResourceListArgs{}
+	case "resource.inspect":
+		target = &ResourceInspectArgs{}
+	case "resource.grant":
+		target = &ResourceGrantArgs{}
+	case "resource.revoke":
+		target = &ResourceRevokeArgs{}
+	case "resource.remove":
+		target = &ResourceRemoveArgs{}
 	default:
 		return &Error{Code: CodeUnsupported, Message: "action is not supported"}
 	}
@@ -411,6 +450,46 @@ func (r *Request) DecodeArgs() error {
 		}
 		if !sourceRequestPattern.MatchString(args.SourceRequest) {
 			return protocolError("version.create requires a well-formed source_request")
+		}
+	}
+	validateResourceName := func(name string) error {
+		if !namePattern.MatchString(name) {
+			return protocolError("resource name must be a lowercase slug")
+		}
+		return nil
+	}
+	validAppID := func(id string) bool {
+		return strings.HasPrefix(id, "a_") && namePattern.MatchString(strings.TrimPrefix(id, "a_"))
+	}
+	switch args := target.(type) {
+	case *ResourceCreateArgs:
+		if args.Kind != "volume" && args.Kind != "sqlite" {
+			return protocolError("resource kind must be volume or sqlite")
+		}
+		if err := validateResourceName(args.Name); err != nil {
+			return err
+		}
+	case *ResourceInspectArgs:
+		if err := validateResourceName(args.Name); err != nil {
+			return err
+		}
+	case *ResourceGrantArgs:
+		if err := validateResourceName(args.Name); err != nil {
+			return err
+		}
+		if !validAppID(args.App) {
+			return protocolError("resource grant requires a valid App ID")
+		}
+	case *ResourceRevokeArgs:
+		if err := validateResourceName(args.Name); err != nil {
+			return err
+		}
+		if !validAppID(args.App) {
+			return protocolError("resource revoke requires a valid App ID")
+		}
+	case *ResourceRemoveArgs:
+		if err := validateResourceName(args.Name); err != nil {
+			return err
 		}
 	}
 	r.parsedArgs = target

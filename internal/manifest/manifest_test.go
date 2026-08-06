@@ -40,6 +40,52 @@ LOG_LEVEL = "info"
 	}
 }
 
+func TestParseAppManifestBindings(t *testing.T) {
+	m, err := ParseAppManifest([]byte(`app = "shop"
+box = "box.example.com"
+[bindings]
+DB = "shop-db"
+FILES = "shop-files"
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Bindings) != 2 || m.Bindings["DB"] != "shop-db" || m.Bindings["FILES"] != "shop-files" {
+		t.Fatalf("bindings = %#v", m.Bindings)
+	}
+}
+
+func TestParseAppManifestBindingRefusals(t *testing.T) {
+	tests := map[string]string{
+		"unknown key": `app="a"
+box="box.example.com"
+[bindings]
+DB = { resource = "db" }`,
+		"invalid environment name": `app="a"
+box="box.example.com"
+[bindings]
+bad-name="db"`,
+		"vars collision": `app="a"
+box="box.example.com"
+[vars]
+DB="url"
+[bindings]
+DB="db"`,
+	}
+	for name, data := range tests {
+		t.Run(name, func(t *testing.T) {
+			_, err := ParseAppManifest([]byte(data))
+			if err == nil || !strings.Contains(err.Error(), map[string]string{
+				"unknown key":              "bindings.DB.resource: unknown field",
+				"invalid environment name": "bindings.bad-name: invalid environment name",
+				"vars collision":           "bindings.DB: collides with a variable of the same name",
+			}[name]) {
+				t.Fatalf("error = %v", err)
+			}
+		})
+	}
+}
+
 func TestParseAppManifestRefusalsAndMultiError(t *testing.T) {
 	data := []byte(`app = "shop"
 box = "box.example.com"
@@ -66,12 +112,12 @@ SECRET = "@secret"
 		t.Fatalf("error = %T %v", err, err)
 	}
 	got := ve.Error()
-	for _, want := range []string{"webhook", "version_urls", "bindings", "unknown", "vars.BAD-NAME", "vars.SECRET"} {
+	for _, want := range []string{"webhook", "version_urls", "unknown", "vars.BAD-NAME", "vars.SECRET"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("error %q missing %q", got, want)
 		}
 	}
-	if len(ve.Errors) < 6 {
+	if len(ve.Errors) < 5 {
 		t.Fatalf("got %d errors, want every independent error: %#v", len(ve.Errors), ve.Errors)
 	}
 }

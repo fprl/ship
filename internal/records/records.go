@@ -24,6 +24,7 @@ var (
 )
 
 var slugPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
+var envNamePattern = regexp.MustCompile(`^[A-Z_][A-Z0-9_]*$`)
 
 type App struct {
 	Schema    int                `json:"schema"`
@@ -318,6 +319,9 @@ func publishRecordDir(parent, name string, files map[string][]byte) error {
 	}
 	defer os.RemoveAll(tmp)
 	for file, data := range files {
+		if err := ensureDir(filepath.Dir(filepath.Join(tmp, file))); err != nil {
+			return err
+		}
 		if err := writeFileSync(filepath.Join(tmp, file), data, 0600); err != nil {
 			return err
 		}

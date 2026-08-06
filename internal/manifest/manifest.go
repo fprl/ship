@@ -66,6 +66,7 @@ type Manifest struct {
 	Processes []Process
 	Routes    []Route
 	Vars      map[string]string
+	Bindings  map[string]string
 }
 
 type BoxConfig struct {
@@ -113,7 +114,7 @@ func ParseAppManifest(data []byte) (Manifest, error) {
 	v := validator{}
 	known := map[string]bool{"app": true, "box": true, "processes": true, "vars": true, "webhook": true, "version_urls": true, "routes": true, "bindings": true}
 	checkTop(raw, known, &v)
-	m := Manifest{Vars: map[string]string{}}
+	m := Manifest{Vars: map[string]string{}, Bindings: map[string]string{}}
 	m.App = stringValue(raw["app"], "app", &v)
 	if m.App == "" {
 		v.add("app", "is required")
@@ -172,6 +173,9 @@ func ParseAppManifest(data []byte) (Manifest, error) {
 	}
 	if vars, ok := raw["vars"]; ok {
 		parseVars(vars, m.Vars, &v)
+	}
+	if bindings, ok := raw["bindings"]; ok {
+		parseBindings(bindings, m.Bindings, m.Vars, &v)
 	}
 	if e := v.err(); e != nil {
 		return Manifest{}, e
@@ -234,7 +238,7 @@ func checkTop(raw map[string]any, known map[string]bool, v *validator) {
 			v.add(k, "unknown field")
 		}
 	}
-	for _, k := range []string{"webhook", "version_urls", "bindings", "backup"} {
+	for _, k := range []string{"webhook", "version_urls", "backup"} {
 		if _, ok := raw[k]; ok {
 			v.add(k, "unsupported in this slice")
 		}
@@ -570,6 +574,32 @@ func parseVars(x any, out map[string]string, v *validator) {
 			v.add("vars."+k, "duplicate variable")
 		}
 		out[k] = s
+	}
+}
+
+func parseBindings(x any, out, vars map[string]string, v *validator) {
+	m, ok := x.(map[string]any)
+	if !ok {
+		v.add("bindings", "must be a table")
+		return
+	}
+	for k, x := range m {
+		if !varRE.MatchString(k) {
+			v.add("bindings."+k, "invalid environment name")
+		}
+		if entry, ok := x.(map[string]any); ok {
+			for field := range entry {
+				v.add("bindings."+k+"."+field, "unknown field")
+			}
+		}
+		resource := stringValue(x, "bindings."+k, v)
+		if _, exists := out[k]; exists {
+			v.add("bindings."+k, "duplicate binding")
+		}
+		if _, exists := vars[k]; exists {
+			v.add("bindings."+k, "collides with a variable of the same name")
+		}
+		out[k] = resource
 	}
 }
 

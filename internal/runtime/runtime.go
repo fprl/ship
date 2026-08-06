@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -41,6 +42,14 @@ var errNotRunning = errors.New("container is not running")
 // ErrInvalidImageDigest identifies an image reference that is not an
 // immutable sha256 digest.
 var ErrInvalidImageDigest = errors.New("invalid image digest")
+
+// ErrResourceGrantRevoked is returned when a retained Version no longer has
+// permission to project one of its Resource bindings.
+var ErrResourceGrantRevoked = errors.New("resource grant revoked")
+
+// ErrResourceUnavailable is returned when a retained Version refers to a
+// Resource that cannot be loaded at start time.
+var ErrResourceUnavailable = errors.New("resource unavailable")
 
 var imageDigestPattern = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
 
@@ -85,8 +94,77 @@ func ContainerName(v records.Version, processName string) string {
 	return "ship-" + v.App + "-" + v.ID + "-" + processName
 }
 
-// CreateProcessContainer creates and starts a fresh managed execution.
-func CreateProcessContainer(v records.Version, processName string) (string, error) {
+// BindingGrantError identifies the exact binding that prevented a Version
+// from starting. Resource names and grant state are durable inputs, not
+// container labels.
+type BindingGrantError struct {
+	App      string
+	Version  string
+	Binding  string
+	Resource string
+	Cause    error
+}
+
+func (e *BindingGrantError) Error() string {
+	if errors.Is(e.Cause, ErrResourceGrantRevoked) {
+		return fmt.Sprintf("start refused: Resource %q grant for App %q was revoked (binding %q, Version %q)", e.Resource, e.App, e.Binding, e.Version)
+	}
+	return fmt.Sprintf("start refused: Resource %q is unavailable for binding %q in Version %q: %v", e.Resource, e.Binding, e.Version, e.Cause)
+}
+
+func (e *BindingGrantError) Unwrap() error { return e.Cause }
+
+type bindingProjection struct {
+	Name        string
+	Mount       string
+	Environment string
+}
+
+// ValidateBindings revalidates every current Resource grant for a retained
+// Version. It performs no runtime mutation and is safe to call before a
+// reuse, recreate, or fresh start decision.
+func ValidateBindings(root string, v records.Version) error {
+	_, err := bindingProjections(root, v)
+	return err
+}
+
+func bindingProjections(root string, v records.Version) ([]bindingProjection, error) {
+	bindings := make([]string, 0, len(v.Bindings))
+	for binding := range v.Bindings {
+		bindings = append(bindings, binding)
+	}
+	sort.Strings(bindings)
+	projections := make([]bindingProjection, 0, len(bindings))
+	for _, binding := range bindings {
+		resourceName := v.Bindings[binding]
+		resource, err := records.LoadResource(root, resourceName)
+		if err != nil {
+			return nil, &BindingGrantError{App: v.App, Version: v.ID, Binding: binding, Resource: resourceName, Cause: fmt.Errorf("%w: %v", ErrResourceUnavailable, err)}
+		}
+		granted := false
+		for _, appID := range resource.Grants {
+			if appID == v.App {
+				granted = true
+				break
+			}
+		}
+		if !granted {
+			return nil, &BindingGrantError{App: v.App, Version: v.ID, Binding: binding, Resource: resourceName, Cause: ErrResourceGrantRevoked}
+		}
+		mount := "type=bind,src=" + filepath.Join(root, "resources", resource.ID, "data") + ",dst=/resources/" + binding + ",idmap"
+		environment := "/resources/" + binding
+		if resource.Kind == "sqlite" {
+			environment += "/database.sqlite"
+		}
+		projections = append(projections, bindingProjection{Name: binding, Mount: mount, Environment: environment})
+	}
+	return projections, nil
+}
+
+// CreateProcessContainer creates and starts a fresh managed execution. The
+// storage root is the box's durable state root, so Resource data is mounted
+// directly and is never copied into a Version or container label.
+func CreateProcessContainer(root string, v records.Version, processName string) (string, error) {
 	if processName == "" {
 		return "", errors.New("process name is required")
 	}
@@ -104,6 +182,10 @@ func CreateProcessContainer(v records.Version, processName string) (string, erro
 	if err != nil {
 		return "", err
 	}
+	projections, err := bindingProjections(root, v)
+	if err != nil {
+		return "", err
+	}
 	name := ContainerName(v, processName)
 	args := []string{"create", "--name", name,
 		"--label", "ship.managed=true",
@@ -112,15 +194,25 @@ func CreateProcessContainer(v records.Version, processName string) (string, erro
 		"--label", "ship.process=" + processName,
 		"--label", "ship.spec=" + v.SpecDigest,
 	}
-	keys := make([]string, 0, len(v.Vars))
-	for key := range v.Vars {
+	environment := make(map[string]string, len(v.Vars)+len(projections))
+	for key, value := range v.Vars {
+		environment[key] = value
+	}
+	for _, projection := range projections {
+		environment[projection.Name] = projection.Environment
+	}
+	keys := make([]string, 0, len(environment))
+	for key := range environment {
 		keys = append(keys, key)
 	}
 	sort.Strings(keys)
 	for _, key := range keys {
-		args = append(args, "--env", key+"="+v.Vars[key])
+		args = append(args, "--env", key+"="+environment[key])
 	}
 	args = append(args, "--userns=auto")
+	for _, projection := range projections {
+		args = append(args, "--mount", projection.Mount)
+	}
 	if process.Limits != nil {
 		if process.Limits.Memory != "" {
 			args = append(args, "--memory", process.Limits.Memory)

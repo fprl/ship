@@ -1,4 +1,64 @@
-# Current packet: content refusal moves to the box
+# Current packet: slice 4 — Resources (§14) on the P8 shape
+
+**Status:** OPEN.
+
+**Cause:** missing behaviour. SPEC §2 and §14 define Resources as v0's
+durable-capability noun and §16 gives them a command surface, but no
+resource code exists at all: an App cannot own state that survives
+deploys, which is the point of a deploy tool. P8 proved the mechanism
+(WAL-mode SQLite on receiver-specific idmapped mounts under
+`--userns=auto`: cross-grantee locking, SIGKILL recovery, power-cut
+durability), so this is implementation on proven ground, not exploration.
+
+**Scope per the §19 cut decision:** the §16 verbs `resource create
+<volume|sqlite>`, `list`, `inspect`, `grant --app`, `revoke`, `remove`;
+`[bindings]` validation at Version creation; idmapped mount plus binding
+environment projection; grant revalidation at start. Fork and restore are
+deferred by §19 and get no stubs. Backup is NOT in this packet: §16 has no
+backup verb, so it needs a one-line §16 amendment (Franco's call) and its
+own packet.
+
+**Exit test:** `./integration/resources.sh` passes on the proof server: a
+SQLite Resource is created and granted, an App writes rows through
+production HTTPS, a redeploy plus rollback leaves those rows readable
+(deploys never touch Resource bytes, §2), an ungranted App's
+`version.create` naming the binding is refused, `resource remove` is
+refused while the grant exists and succeeds after revoke.
+
+## Work
+
+- [x] Wave 1 — foundations: `resource.json` record (kind, App grants,
+  §5.5: App records never duplicate grants) with strict decode and name
+  rules in `internal/records`; protocol actions for the six verbs in
+  `internal/protocol`; Version record carries validated bindings.
+- [x] Wave 2a — box: gateway dispatch plus workflow procedures for the six
+  verbs under the Resource lock (§9); `version.create` binding validation
+  (Resource exists, grants the App, env/binding namespace collision
+  refused, §4.1); `resource remove` refusal while granted (§14.3).
+- [x] Wave 2b — client: `ship resource` verbs in `internal/cli` and
+  `internal/client`, request-only, box does the validation.
+- [x] Wave 3 — runtime: receiver-specific idmapped mounts at
+  `/resources/<BINDING>` with kind-specific env materialization (§14.1,
+  §14.2); grant revalidation when starting a retained Version (§14.3);
+  deploy/rollback provably leave `data/` untouched.
+- [x] Wave 4 — `integration/resources.sh` per the exit test, following
+  `integration/lib.sh` conventions.
+- [ ] Post-green deletion pass, then commit.
+
+## Checks
+
+```sh
+go test ./...
+./integration/vertical-slice.sh
+./integration/rollback-reconcile.sh
+./integration/multi-process.sh
+./integration/resources.sh
+git diff --check
+```
+
+---
+
+# Closed packet: content refusal moves to the box
 
 **Status:** DONE. `go test ./...`, `go vet ./...` and all three integration
 scripts pass on the proof server, including the new

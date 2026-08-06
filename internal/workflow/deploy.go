@@ -154,7 +154,7 @@ func runDeployment(root string, op records.OperationRequest, reason string) (rec
 			currentVersion = currentDeployment.Version
 		}
 		candidateKept := false
-		_, freshContainers, err := candidateSet(v, currentVersion)
+		_, freshContainers, err := candidateSet(root, v, currentVersion)
 		if len(freshContainers) != 0 {
 			defer func() {
 				if !candidateKept {
@@ -167,6 +167,14 @@ func runDeployment(root string, op records.OperationRequest, reason string) (rec
 			}()
 		}
 		if err != nil {
+			var bindingErr *runtime.BindingGrantError
+			if errors.As(err, &bindingErr) {
+				code := "resource_unavailable"
+				if errors.Is(err, runtime.ErrResourceGrantRevoked) {
+					code = "resource_grant_revoked"
+				}
+				return &stageFailure{stage: "validate", code: code, msg: "Version start refused", err: err}
+			}
 			return &stageFailure{stage: "candidate", code: "candidate_failed", msg: "candidate could not become ready", err: err}
 		}
 		deploymentID, err := records.NextDeploymentID(root, op.App)
@@ -246,7 +254,7 @@ func runDeployment(root string, op records.OperationRequest, reason string) (rec
 			}
 			return &stageFailure{stage: "edge", code: "serves_error", msg: "Caddy projection could not be activated", err: err}
 		}
-		workerWarning := ensureProductionWorkers(v)
+		workerWarning := ensureProductionWorkers(root, v)
 		if err := WatchServing(v.Routes); err != nil {
 			return &stageFailure{stage: "watch", code: "serves_error", msg: "serving health did not recover", err: err}
 		}
@@ -279,7 +287,7 @@ func rollbackTarget(root, appID string) (currentDeployment, versionID string, er
 	return currentDeployment, versionID, nil
 }
 
-func candidateSet(v records.Version, currentVersion string) ([]string, []string, error) {
+func candidateSet(root string, v records.Version, currentVersion string) ([]string, []string, error) {
 	managed, err := FindManaged(v.App)
 	if err != nil {
 		return nil, nil, err
@@ -291,7 +299,7 @@ func candidateSet(v records.Version, currentVersion string) ([]string, []string,
 	containers := make([]string, 0, len(routed))
 	fresh := make([]string, 0, len(routed))
 	for _, process := range routed {
-		name, isFresh, err := ensureProcessContainer(v, process.Name, managed)
+		name, isFresh, err := ensureProcessContainer(root, v, process.Name, managed)
 		if err != nil {
 			return containers, fresh, err
 		}
@@ -313,7 +321,10 @@ func candidateSet(v records.Version, currentVersion string) ([]string, []string,
 // ensureProcessContainer reuses only a running execution with exact identity.
 // Any deterministic-name occupant that cannot be reused is removed before a
 // replacement is created, so every caller obeys SPEC §6.1.
-func ensureProcessContainer(v records.Version, processName string, managed []runtime.ManagedContainer) (string, bool, error) {
+func ensureProcessContainer(root string, v records.Version, processName string, managed []runtime.ManagedContainer) (string, bool, error) {
+	if err := runtime.ValidateBindings(root, v); err != nil {
+		return "", false, err
+	}
 	for _, item := range managed {
 		if item.Running && exactIdentity(item, v, processName) {
 			name := item.ID
@@ -336,7 +347,7 @@ func ensureProcessContainer(v records.Version, processName string, managed []run
 			return "", false, err
 		}
 	}
-	name, err := CreateProcessContainer(v, processName)
+	name, err := CreateProcessContainer(root, v, processName)
 	if err != nil {
 		return "", false, err
 	}
@@ -361,7 +372,7 @@ func stopProductionWorkers(v records.Version) error {
 	return nil
 }
 
-func ensureProductionWorkers(v records.Version) error {
+func ensureProductionWorkers(root string, v records.Version) error {
 	managed, err := FindManaged(v.App)
 	if err != nil {
 		return &operationWarning{stage: "selected_but_degraded", message: "stage=worker managed executions could not be discovered: " + err.Error()}
@@ -372,7 +383,7 @@ func ensureProductionWorkers(v records.Version) error {
 		if routed[process.Name] {
 			continue
 		}
-		container, _, ensureErr := ensureProcessContainer(v, process.Name, managed)
+		container, _, ensureErr := ensureProcessContainer(root, v, process.Name, managed)
 		if ensureErr != nil {
 			degraded = append(degraded, process.Name)
 			log.Printf("ship deploy: worker degraded App=%s Version=%s process=%s stage=worker create: %v", v.App, v.ID, process.Name, ensureErr)

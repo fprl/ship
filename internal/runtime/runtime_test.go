@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -28,7 +29,7 @@ func TestCreateProcessContainerAssemblesPodmanArgv(t *testing.T) {
 	v := testVersion("shell")
 	v.Vars = map[string]string{"Z_LAST": "3", "A_FIRST": "1", "MIDDLE": "2"}
 	v.Processes[0].Limits = &records.ProcessLimits{Memory: "256m", CPU: 1.5}
-	got, err := CreateProcessContainer(v, "web")
+	got, err := CreateProcessContainer("", v, "web")
 	if err != nil || got != "cid" {
 		t.Fatalf("create = %q, %v", got, err)
 	}
@@ -55,7 +56,7 @@ func TestCreateCommandForms(t *testing.T) {
 				return nil, nil
 			}
 			v := testVersion(form)
-			if _, err := CreateProcessContainer(v, "web"); err != nil {
+			if _, err := CreateProcessContainer("", v, "web"); err != nil {
 				t.Fatal(err)
 			}
 			if form == "none" && contains(got, "--") {
@@ -243,7 +244,7 @@ func TestCreateProcessContainerNormalizesBareImageID(t *testing.T) {
 	}
 	v := testVersion("none")
 	v.ImageDigest = strings.Repeat("c", 64)
-	if _, err := CreateProcessContainer(v, "web"); err != nil {
+	if _, err := CreateProcessContainer("", v, "web"); err != nil {
 		t.Fatal(err)
 	}
 	if createArgs[len(createArgs)-1] != "sha256:"+strings.Repeat("c", 64) {
@@ -274,17 +275,96 @@ func TestCreateProcessContainerSelectsNamedProcess(t *testing.T) {
 	v := testVersion("none")
 	v.Vars = map[string]string{"TOKEN_MODE": "test", "Z_LAST": "3"}
 	v.Processes = append(v.Processes, records.Process{Name: "worker", CommandForm: "exec", Exec: []string{"worker"}, Limits: &records.ProcessLimits{Memory: "128m", CPU: 0.5}})
-	if _, err := CreateProcessContainer(v, "web"); err != nil {
+	if _, err := CreateProcessContainer("", v, "web"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := CreateProcessContainer(v, "worker"); err != nil {
+	if _, err := CreateProcessContainer("", v, "worker"); err != nil {
 		t.Fatal(err)
 	}
 	if len(creates) != 2 || !contains(creates[0], "ship.process=web") || !contains(creates[1], "ship.process=worker") || !contains(creates[1], "--env") || !contains(creates[1], "TOKEN_MODE=test") || !contains(creates[1], "--memory") || !contains(creates[1], "128m") || !contains(creates[1], "--cpus") || !contains(creates[1], "0.5") || contains(creates[1], "-p") {
 		t.Fatalf("process selections = %#v", creates)
 	}
-	if _, err := CreateProcessContainer(v, "missing"); err == nil || !strings.Contains(err.Error(), "missing") {
+	if _, err := CreateProcessContainer("", v, "missing"); err == nil || !strings.Contains(err.Error(), "missing") {
 		t.Fatalf("missing process error = %v", err)
+	}
+}
+
+func TestCreateProcessContainerProjectsGrantedResources(t *testing.T) {
+	root := t.TempDir()
+	for _, resource := range []records.Resource{
+		{Schema: 1, ID: "r_files", Name: "files", Kind: "volume", Grants: []string{"a_slice"}},
+		{Schema: 1, ID: "r_db", Name: "db", Kind: "sqlite", Grants: []string{"a_slice"}},
+	} {
+		if err := records.CreateResource(root, resource); err != nil {
+			t.Fatal(err)
+		}
+	}
+	v := testVersion("none")
+	v.Bindings = map[string]string{"FILES": "files", "DATABASE": "db"}
+	var createArgs []string
+	old := PodmanRun
+	t.Cleanup(func() { PodmanRun = old })
+	PodmanRun = func(_ context.Context, args ...string) ([]byte, error) {
+		if args[0] == "create" {
+			createArgs = append([]string(nil), args...)
+			return []byte("cid"), nil
+		}
+		return nil, nil
+	}
+	if _, err := CreateProcessContainer(root, v, "web"); err != nil {
+		t.Fatal(err)
+	}
+	wantMounts := []string{
+		"type=bind,src=" + filepath.Join(root, "resources", "r_db", "data") + ",dst=/resources/DATABASE,idmap",
+		"type=bind,src=" + filepath.Join(root, "resources", "r_files", "data") + ",dst=/resources/FILES,idmap",
+	}
+	for _, mount := range wantMounts {
+		if !contains(createArgs, mount) {
+			t.Fatalf("mount %q missing from argv %#v", mount, createArgs)
+		}
+	}
+	for _, env := range []string{"DATABASE=/resources/DATABASE/database.sqlite", "FILES=/resources/FILES"} {
+		if !contains(createArgs, env) {
+			t.Fatalf("environment %q missing from argv %#v", env, createArgs)
+		}
+	}
+	if !contains(createArgs, "--userns=auto") {
+		t.Fatalf("user namespace option missing from argv %#v", createArgs)
+	}
+	for i := 0; i+1 < len(createArgs); i++ {
+		if createArgs[i] == "--label" && !strings.HasPrefix(createArgs[i+1], "ship.") {
+			t.Fatalf("non-identity label carried into argv: %#v", createArgs)
+		}
+	}
+	if !reflect.DeepEqual(createArgs[len(createArgs)-1:], []string{"sha256:" + strings.Repeat("a", 64)}) {
+		t.Fatalf("image placement changed unexpectedly: %#v", createArgs)
+	}
+}
+
+func TestCreateProcessContainerRefusesRevokedBindingBeforePodman(t *testing.T) {
+	root := t.TempDir()
+	resource := records.Resource{Schema: 1, ID: "r_db", Name: "db", Kind: "sqlite", Grants: []string{"a_slice"}}
+	if err := records.CreateResource(root, resource); err != nil {
+		t.Fatal(err)
+	}
+	if err := records.RevokeResource(root, "db", "a_slice"); err != nil {
+		t.Fatal(err)
+	}
+	v := testVersion("none")
+	v.Bindings = map[string]string{"DATABASE": "db"}
+	calls := 0
+	old := PodmanRun
+	t.Cleanup(func() { PodmanRun = old })
+	PodmanRun = func(_ context.Context, _ ...string) ([]byte, error) {
+		calls++
+		return []byte("unexpected"), nil
+	}
+	_, err := CreateProcessContainer(root, v, "web")
+	if !errors.Is(err, ErrResourceGrantRevoked) || !strings.Contains(err.Error(), `binding "DATABASE"`) || !strings.Contains(err.Error(), `Resource "db"`) {
+		t.Fatalf("revoked grant error = %v", err)
+	}
+	if calls != 0 {
+		t.Fatalf("Podman called after revoked grant: %d", calls)
 	}
 }
 

@@ -230,6 +230,17 @@ func RunHistory(cfg Config, repoRoot, action, version string) (Result, string, e
 	return result, app, err
 }
 
+// RunResource sends one bodyless Resource request. Resource commands are
+// box-owned, so the client supplies no App context and performs no semantic
+// validation beyond protocol request construction.
+func RunResource(cfg Config, action string, args any) (Result, error) {
+	req, err := NewRequest(action, "", args)
+	if err != nil {
+		return Result{}, err
+	}
+	return Do(context.Background(), cfg, req)
+}
+
 func appNameFromManifest(repoRoot string) (string, error) {
 	data, err := os.ReadFile(filepath.Join(repoRoot, "app.toml"))
 	if err != nil {

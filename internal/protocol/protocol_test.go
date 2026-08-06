@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -178,6 +179,32 @@ func TestHistoryArgsAndResultsStrictRoundTrip(t *testing.T) {
 	if _, _, err := DecodeRequest([]byte(`{"protocol":1,"request_id":"r1","action":"version.inspect","app":"demo","args":{"version":"v_1","extra":1},"body_kind":"none","body_bytes":0,"body_sha256":"` + hex.EncodeToString(make([]byte, 32)) + `","client_version":"test"}` + "\n")); err == nil {
 		t.Fatal("unknown history arg accepted")
 	}
+}
+
+func TestResourceArgsAreTypedAndValidated(t *testing.T) {
+	h := sha256.Sum256(nil)
+	for _, tc := range []struct {
+		action, args string
+		want         ActionArgs
+	}{
+		{"resource.create", `{"kind":"sqlite","name":"shop-db"}`, &ResourceCreateArgs{}},
+		{"resource.list", `{}`, &ResourceListArgs{}},
+		{"resource.inspect", `{"name":"shop-db"}`, &ResourceInspectArgs{}},
+		{"resource.grant", `{"name":"shop-db","app":"a_shop"}`, &ResourceGrantArgs{}},
+		{"resource.revoke", `{"name":"shop-db","app":"a_shop"}`, &ResourceRevokeArgs{}},
+		{"resource.remove", `{"name":"shop-db"}`, &ResourceRemoveArgs{}},
+	} {
+		data := []byte(`{"protocol":1,"request_id":"r1","action":"` + tc.action + `","app":"demo","args":` + tc.args + `,"body_kind":"none","body_bytes":0,"body_sha256":"` + hex.EncodeToString(h[:]) + `","client_version":"test"}` + "\n")
+		req, _, err := DecodeRequest(data)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.action, err)
+		}
+		if reflect.TypeOf(req.TypedArgs()) != reflect.TypeOf(tc.want) {
+			t.Fatalf("%s args = %T", tc.action, req.TypedArgs())
+		}
+	}
+	bad := []byte(`{"protocol":1,"request_id":"r1","action":"resource.create","app":"demo","args":{"kind":"disk","name":"shop-db"},"body_kind":"none","body_bytes":0,"body_sha256":"` + hex.EncodeToString(h[:]) + `","client_version":"test"}` + "\n")
+	assertCode(t, bad, CodeProtocolViolation)
 }
 
 func TestExtendedAppInspectAndDeploymentResultAreTyped(t *testing.T) {
