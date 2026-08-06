@@ -216,8 +216,11 @@ cause rather than fixed here:
 
 - Slice-4 planning inputs, in reading order:
   - P8 PASS: SQLite Resources proceed on the proven idmapped-mount shape.
-  - Budget: production Go 6,276 of the 5-7k ceiling; this packet was net
-    +31 and buys NO headroom.
+  - Budget: production Go 6,418 of the 5-7k ceiling (measured, tests
+    excluded). The complete transport series is net +173 from the 6,245
+    baseline: +31 transport packet, +142 box content enforcement (the
+    client-check detour netted out when 374655f superseded it). It buys NO
+    headroom.
     Sol's cut order for Franco's decision (still needed — see the retracted
     headroom claim above): defer Resource fork/restore/backup-integrity; defer `secret set --from .env`; fixed
     bootstrap owner (Credentials yes, Member CRUD no); defer custom-domain
