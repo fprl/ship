@@ -47,9 +47,6 @@ func (e *ResourceRunningContainersError) Error() string {
 func (e *ResourceRunningContainersError) Unwrap() error { return ErrResourceInUse }
 
 func withResourceLock(root, name string, fn func() error) error {
-	if fn == nil {
-		return errors.New("nil Resource lock callback")
-	}
 	id := records.ResourceID(name)
 	if id == "" {
 		return fmt.Errorf("invalid Resource name %q", name)
@@ -74,9 +71,6 @@ func withResourceLock(root, name string, fn func() error) error {
 // in the §9 sorted-name order. Callers hold the App lock before entering this
 // helper; the callback is kept to the narrow create/start window.
 func withVersionResourceLocks(root string, v records.Version, fn func() error) error {
-	if fn == nil {
-		return errors.New("nil Version Resource lock callback")
-	}
 	names := make([]string, 0, len(v.Bindings))
 	seen := make(map[string]struct{}, len(v.Bindings))
 	for _, binding := range v.Bindings {
@@ -162,11 +156,11 @@ func GrantResource(root, name, appID string) (records.Resource, error) {
 				return fmt.Errorf("%w: Resource %q already grants App %q", ErrResourceAlreadyGranted, name, appID)
 			}
 		}
-		if err := records.GrantResource(root, name, appID); err != nil {
+		resource.Grants = append(resource.Grants, appID)
+		if err := records.SaveResource(root, resource); err != nil {
 			return err
 		}
-		resource, err = records.LoadResource(root, name)
-		return err
+		return nil
 	})
 	return resource, err
 }
@@ -182,21 +176,16 @@ func RevokeResource(root, name, appID string) (records.Resource, error) {
 		if err != nil {
 			return err
 		}
-		found := false
-		for _, grant := range resource.Grants {
+		for i, grant := range resource.Grants {
 			if grant == appID {
-				found = true
-				break
+				resource.Grants = append(resource.Grants[:i], resource.Grants[i+1:]...)
+				if err := records.SaveResource(root, resource); err != nil {
+					return err
+				}
+				return nil
 			}
 		}
-		if !found {
-			return fmt.Errorf("%w: Resource %q does not grant App %q", ErrResourceNotGranted, name, appID)
-		}
-		if err := records.RevokeResource(root, name, appID); err != nil {
-			return err
-		}
-		resource, err = records.LoadResource(root, name)
-		return err
+		return fmt.Errorf("%w: Resource %q does not grant App %q", ErrResourceNotGranted, name, appID)
 	})
 	return resource, err
 }

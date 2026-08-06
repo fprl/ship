@@ -1,15 +1,17 @@
 # Current packet: slice 4 — Resources (§14) on the P8 shape
 
-**Status:** GREEN after review pass 1 fixes; final reviewer pass pending.
-All five integration scripts pass on the proof server. Pass 1 found two
-blocking shapes, both fixed: resource removal could delete `data/` under a
-still-running container after a revoke (remove now refuses with the named
-running executions until they stop, and the exit test asserts the refusal
-positively), and a removed-then-recreated same-name Resource with a
-different kind could start a retained Version with a stale mount/env or
-label-reuse an old container (bindings now capture kind, the execution
-digest covers it, and starts refuse kind drift with a named cause).
-Non-blocking findings queue in NEXT.
+**Status:** DONE. All five integration scripts pass on the proof server
+after every fix wave, ending with the post-deletion run. Four commits:
+b622e84 (Resources end to end), c231ec9 (pass-1 blockers: remove refused
+under running projections, kind bound into the execution digest), 6f44826
+(pass-2 blockers: fail-closed container states, Resource locks held
+across create+start), plus the deletion pass. Both reviewer passes ran
+(the limit); every blocking finding was fixed and re-proven on the box.
+Nothing pushed upstream: Franco's approval required.
+
+**Budget: production Go is 7,487 — ABOVE the 7k ceiling.** Slice 4 cost
+~1,070 production lines net of its deletion pass. Per §19 and AGENTS.md
+this triggers Franco's model review; no deeper cut was taken silently.
 
 **Cause:** missing behaviour. SPEC §2 and §14 define Resources as v0's
 durable-capability noun and §16 gives them a command surface, but no
@@ -52,7 +54,7 @@ refused while the grant exists and succeeds after revoke.
   deploy/rollback provably leave `data/` untouched.
 - [x] Wave 4 — `integration/resources.sh` per the exit test, following
   `integration/lib.sh` conventions.
-- [ ] Post-green deletion pass, then commit.
+- [x] Post-green deletion pass, then commit (net -11 production lines).
 
 ## Checks
 
@@ -267,6 +269,27 @@ git diff --check
 - Provider-pull as a CI trigger (future, feeds this same pipeline).
 
 ## NEXT
+
+From slice 4 (non-blocking, deferred with cause):
+
+- **version.create grant TOCTOU.** Binding grants are validated under
+  short-lived Resource locks released before the operation persists and
+  the Version publishes; a revoke in between leaves a retained Version
+  whose grant was gone at publication. Runtime revalidation refuses the
+  start later, so no wrong serve; belongs with a lock-scope design pass.
+- **resource list is not one locked snapshot.** Unlocked read then locked
+  reread; a concurrent remove between them can fail the list.
+- **Gateway resourceError still string-matches two error texts** (no typed
+  sentinels exist for them). Second sighting of the match-on-text class
+  (first: the systemd message match in the transport packet). A third
+  occurrence triggers the recurrence rule: propose a typed gateway error
+  taxonomy in SPEC §19.
+- **Backup packet.** §16 has no backup verb; needs Franco's one-line §16
+  amendment, then its own packet on P8's proven VACUUM INTO.
+- **BUDGET MODEL REVIEW (Franco).** Production 7,487 > 7k ceiling with
+  slice 5 unbuilt; §19's cut decision already prescribes review, not
+  deeper cuts.
+
 
 Open findings from this packet, both non-blocking and both deferred with
 cause rather than fixed here:
