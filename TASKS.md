@@ -8,12 +8,28 @@ touched the accept or publish path. Seven commits: b1214d9 (P9 + SPEC),
 pass), 95d8147 and 919879e (review fixes). Nothing pushed upstream:
 Franco's explicit approval is required.
 
-Net shape: roughly 1,200 lines deleted against 1,100 added. Gone with the
-old transport: the working-tree snapshot engine, Ship's `.dockerignore`
-reimplementation, `source.negotiate`, pack create/consume, the box-wide
-shared object store, and the in-memory body path — no v0 action carries a
-body, so the gateway reads one bounded header line and authorization can no
-longer follow a large read.
+Net shape, measured (production `.go` only, excluding tests): **+775 / -744
+= +31 lines**. Production LOC 6,245 -> 6,276. This packet did NOT reduce
+production code and did NOT buy budget headroom; an earlier estimate of
+-600 was wrong and is retracted. It predated P9b (whose ref-policy
+validator and request-to-commit binding are most of `gateway/git.go`) and
+costed the box side at zero, when per-App repository creation, durability
+configuration, hook installation, atomic publication and ref lifecycle are
+197 lines in `version/repo.go` alone. Tests are +208, integration +29.
+
+What the packet bought is correctness, not size: the ~1,516-object
+negotiation ceiling is gone (a ~1,500-file App could not deploy at all),
+authorization no longer follows a 512 MiB in-memory read (the gateway reads
+one bounded header line), client `.git` pollution and the never-collected
+box-wide object store are gone, per-App isolation and ref policy exist for
+the first time, and hand-rolled negotiation is replaced by proven git
+mechanics. Gone with the old transport: the working-tree snapshot engine,
+Ship's `.dockerignore` reimplementation, `source.negotiate`, pack
+create/consume, the shared object store, and the in-memory body path.
+
+Budget consequence for slice 4: production sits at 6,276 of the 5-7k
+ceiling with slices 4-5 unbuilt. The cut list below is NOT relieved by this
+packet and should be decided as if this packet had never run.
 
 Two reviewer passes ran (the limit). Pass one found that deriving the
 operation ID from the client-chosen source request let a client name a
@@ -87,10 +103,10 @@ cause rather than fixed here:
 
 - Slice-4 planning inputs, in reading order:
   - P8 PASS: SQLite Resources proceed on the proven idmapped-mount shape.
-  - Budget: production Go ~6,300 of the 5-7k ceiling; this packet is
-    delete-positive (~800 deleted, ~200 added) and buys headroom back.
-    Sol's cut order for Franco's decision if still needed: defer Resource
-    fork/restore/backup-integrity; defer `secret set --from .env`; fixed
+  - Budget: production Go 6,276 of the 5-7k ceiling; this packet was net
+    +31 and buys NO headroom.
+    Sol's cut order for Franco's decision (still needed — see the retracted
+    headroom claim above): defer Resource fork/restore/backup-integrity; defer `secret set --from .env`; fixed
     bootstrap owner (Credentials yes, Member CRUD no); defer custom-domain
     CRUD and webhooks; last resort, defer the operations surface
     (`version start/stop/run`, `restart`, `ps/logs/export`).
