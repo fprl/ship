@@ -172,6 +172,8 @@ func runDeployment(root string, op records.OperationRequest, reason string) (rec
 				code := "resource_unavailable"
 				if errors.Is(err, runtime.ErrResourceGrantRevoked) {
 					code = "resource_grant_revoked"
+				} else if errors.Is(err, runtime.ErrResourceKindChanged) {
+					code = "resource_kind_changed"
 				}
 				return &stageFailure{stage: "validate", code: code, msg: "Version start refused", err: err}
 			}

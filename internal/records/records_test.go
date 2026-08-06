@@ -240,12 +240,12 @@ func TestResourceStrictValidationAndVersionBindings(t *testing.T) {
 		t.Fatal("duplicate grant accepted")
 	}
 	v := testVersion()
-	v.Bindings = map[string]string{"DB": "shop-db"}
+	v.Bindings = map[string]VersionBinding{"DB": {Resource: "shop-db", Kind: "sqlite"}}
 	v.SpecDigest, _ = VersionSpecDigest(v)
 	if err := validateVersion(v); err != nil {
 		t.Fatal(err)
 	}
-	v.Bindings["A"] = "other"
+	v.Bindings["A"] = VersionBinding{Resource: "other", Kind: "volume"}
 	v.SpecDigest, _ = VersionSpecDigest(v)
 	if err := validateVersion(v); err == nil {
 		t.Fatal("binding and variable collision accepted")

@@ -45,12 +45,20 @@ type Process struct {
 	HealthcheckHTTP string         `json:"healthcheck_http,omitempty"`
 }
 
+// VersionBinding captures the Resource projection observed when a Version is
+// created. The kind is immutable Version input because it determines the
+// binding environment shape.
+type VersionBinding struct {
+	Resource string `json:"resource"`
+	Kind     string `json:"kind"`
+}
+
 type ExecutionSpec struct {
-	ImageDigest string            `json:"image_digest"`
-	Processes   []Process         `json:"processes"`
-	Routes      []Route           `json:"routes"`
-	Vars        map[string]string `json:"vars"`
-	Bindings    map[string]string `json:"bindings"`
+	ImageDigest string                    `json:"image_digest"`
+	Processes   []Process                 `json:"processes"`
+	Routes      []Route                   `json:"routes"`
+	Vars        map[string]string         `json:"vars"`
+	Bindings    map[string]VersionBinding `json:"bindings"`
 }
 
 type Route struct {
@@ -61,22 +69,22 @@ type Route struct {
 }
 
 type Version struct {
-	Schema        int                `json:"schema"`
-	ID            string             `json:"id"`
-	App           string             `json:"app"`
-	CreatedAt     protocol.Timestamp `json:"created_at"`
-	Actor         string             `json:"actor"`
-	Sponsor       string             `json:"sponsor"`
-	Message       string             `json:"message,omitempty"`
-	SourceCommit  string             `json:"source_commit"`
-	SourceRequest string             `json:"source_request"`
-	ClientVersion string             `json:"client_version"`
-	ImageDigest   string             `json:"image_digest"`
-	Processes     []Process          `json:"processes"`
-	Routes        []Route            `json:"routes"`
-	Vars          map[string]string  `json:"vars"`
-	Bindings      map[string]string  `json:"bindings"`
-	SpecDigest    string             `json:"spec_digest"`
+	Schema        int                       `json:"schema"`
+	ID            string                    `json:"id"`
+	App           string                    `json:"app"`
+	CreatedAt     protocol.Timestamp        `json:"created_at"`
+	Actor         string                    `json:"actor"`
+	Sponsor       string                    `json:"sponsor"`
+	Message       string                    `json:"message,omitempty"`
+	SourceCommit  string                    `json:"source_commit"`
+	SourceRequest string                    `json:"source_request"`
+	ClientVersion string                    `json:"client_version"`
+	ImageDigest   string                    `json:"image_digest"`
+	Processes     []Process                 `json:"processes"`
+	Routes        []Route                   `json:"routes"`
+	Vars          map[string]string         `json:"vars"`
+	Bindings      map[string]VersionBinding `json:"bindings"`
+	SpecDigest    string                    `json:"spec_digest"`
 }
 
 // VersionSpecDigest covers exactly the execution specification. The copied
@@ -184,9 +192,12 @@ func validateVersion(v Version) error {
 			return fmt.Errorf("invalid Version variable name %q", k)
 		}
 	}
-	for k, resource := range v.Bindings {
-		if !envNamePattern.MatchString(k) || !validSlug(resource) {
-			return fmt.Errorf("invalid Version binding %q=%q", k, resource)
+	for k, binding := range v.Bindings {
+		if !envNamePattern.MatchString(k) || !validSlug(binding.Resource) {
+			return fmt.Errorf("invalid Version binding %q=%q", k, binding.Resource)
+		}
+		if binding.Kind != "volume" && binding.Kind != "sqlite" {
+			return fmt.Errorf("invalid Version binding kind %q", binding.Kind)
 		}
 		if _, exists := v.Vars[k]; exists {
 			return fmt.Errorf("Version variable and binding collide at %q", k)

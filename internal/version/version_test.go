@@ -172,6 +172,26 @@ func TestHealthcheckCommandIsCapturedInExecutionSpecString(t *testing.T) {
 	}
 }
 
+func TestCaptureVersionBindingsRecordsObservedResourceKind(t *testing.T) {
+	root := t.TempDir()
+	resource := records.Resource{Schema: 1, ID: "r_db", Name: "db", Kind: "sqlite", Grants: []string{"a_demo"}}
+	if err := records.CreateResource(root, resource); err != nil {
+		t.Fatal(err)
+	}
+	bindings, err := captureVersionBindings(root, "a_demo", map[string]string{"DATABASE": "db"})
+	if err != nil || bindings["DATABASE"].Kind != "sqlite" {
+		t.Fatalf("captured bindings = %#v, err=%v", bindings, err)
+	}
+	resource.Kind = "volume"
+	if err := records.SaveResource(root, resource); err != nil {
+		t.Fatal(err)
+	}
+	bindings, err = captureVersionBindings(root, "a_demo", map[string]string{"DATABASE": "db"})
+	if err != nil || bindings["DATABASE"].Kind != "volume" {
+		t.Fatalf("replacement bindings = %#v, err=%v", bindings, err)
+	}
+}
+
 func TestEnsureAppRepoPublishesCompleteRepository(t *testing.T) {
 	root := t.TempDir()
 	repo, err := EnsureAppRepo(root, "a_demo")

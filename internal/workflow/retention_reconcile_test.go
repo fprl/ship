@@ -282,7 +282,7 @@ func TestReconcileReportsRevokedBindingAndRetainsRunningExecution(t *testing.T) 
 	}
 	target := base
 	target.ID = "v_3"
-	target.Bindings = map[string]string{"DATABASE": "db"}
+	target.Bindings = map[string]records.VersionBinding{"DATABASE": {Resource: "db", Kind: "sqlite"}}
 	var err error
 	target.SpecDigest, err = records.VersionSpecDigest(target)
 	if err != nil {

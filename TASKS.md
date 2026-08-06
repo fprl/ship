@@ -1,6 +1,15 @@
 # Current packet: slice 4 — Resources (§14) on the P8 shape
 
-**Status:** OPEN.
+**Status:** GREEN after review pass 1 fixes; final reviewer pass pending.
+All five integration scripts pass on the proof server. Pass 1 found two
+blocking shapes, both fixed: resource removal could delete `data/` under a
+still-running container after a revoke (remove now refuses with the named
+running executions until they stop, and the exit test asserts the refusal
+positively), and a removed-then-recreated same-name Resource with a
+different kind could start a retained Version with a stale mount/env or
+label-reuse an old container (bindings now capture kind, the execution
+digest covers it, and starts refuse kind drift with a named cause).
+Non-blocking findings queue in NEXT.
 
 **Cause:** missing behaviour. SPEC §2 and §14 define Resources as v0's
 durable-capability noun and §16 gives them a command surface, but no

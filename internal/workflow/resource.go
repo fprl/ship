@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"golang.org/x/sys/unix"
@@ -15,6 +16,7 @@ var (
 	ErrResourceAlreadyGranted = errors.New("Resource already grants App")
 	ErrResourceNotGranted     = errors.New("Resource does not grant App")
 	ErrResourceHasGrants      = errors.New("Resource still has App grants")
+	ErrResourceInUse          = errors.New("Resource is projected by running containers")
 )
 
 // ResourceGrantsActiveError names the grants that prevent a human from
@@ -30,6 +32,19 @@ func (e *ResourceGrantsActiveError) Error() string {
 }
 
 func (e *ResourceGrantsActiveError) Unwrap() error { return ErrResourceHasGrants }
+
+// ResourceRunningContainersError names live managed containers whose
+// observed App/Version labels resolve to a binding of this Resource.
+type ResourceRunningContainersError struct {
+	Resource   string
+	Containers []string
+}
+
+func (e *ResourceRunningContainersError) Error() string {
+	return fmt.Sprintf("resource remove refused: Resource %q is projected by running container(s) %s", e.Resource, strings.Join(e.Containers, ", "))
+}
+
+func (e *ResourceRunningContainersError) Unwrap() error { return ErrResourceInUse }
 
 func withResourceLock(root, name string, fn func() error) error {
 	if fn == nil {
@@ -168,6 +183,13 @@ func RemoveResource(root, name string) error {
 		if len(resource.Grants) != 0 {
 			return &ResourceGrantsActiveError{Resource: name, Grants: append([]string(nil), resource.Grants...)}
 		}
+		containers, err := runningResourceContainers(root, resource.Name)
+		if err != nil {
+			return err
+		}
+		if len(containers) != 0 {
+			return &ResourceRunningContainersError{Resource: name, Containers: containers}
+		}
 		if err := os.RemoveAll(filepath.Join(root, "resources", resource.ID)); err != nil {
 			return err
 		}
@@ -175,6 +197,44 @@ func RemoveResource(root, name string) error {
 	})
 }
 
+func runningResourceContainers(root, resourceName string) ([]string, error) {
+	apps, err := records.ListApps(root)
+	if err != nil {
+		return nil, fmt.Errorf("resource remove refused: could not list Apps: %w", err)
+	}
+	containers := make([]string, 0)
+	for _, app := range apps {
+		observed, err := FindManaged(app.ID)
+		if err != nil {
+			return nil, fmt.Errorf("resource remove refused: could not observe managed containers for App %q: %w", app.ID, err)
+		}
+		for _, container := range observed {
+			if !container.Running || container.Labels["ship.managed"] != "true" || container.Labels["ship.app"] != app.ID {
+				continue
+			}
+			versionID := container.Labels["ship.version"]
+			if versionID == "" {
+				continue
+			}
+			version, err := records.LoadVersion(root, app.ID, versionID)
+			if err != nil {
+				return nil, fmt.Errorf("resource remove refused: running container %q Version %q could not be loaded: %w", containerIdentity(container), versionID, err)
+			}
+			projects := false
+			for _, binding := range version.Bindings {
+				if binding.Resource == resourceName {
+					projects = true
+					break
+				}
+			}
+			if projects {
+				containers = append(containers, containerIdentity(container))
+			}
+		}
+	}
+	sort.Strings(containers)
+	return containers, nil
+}
 func requireResourceApp(root, appID string) error {
 	if !strings.HasPrefix(appID, "a_") {
 		return fmt.Errorf("App %q is not valid", appID)

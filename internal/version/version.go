@@ -249,13 +249,17 @@ func execute(root, operationID string, req records.OperationRequest) (operationP
 		if err != nil {
 			return err
 		}
+		bindings, err := captureVersionBindings(root, req.App, m.Bindings)
+		if err != nil {
+			return err
+		}
 		v := records.Version{
 			Schema: 1, ID: versionID, App: req.App, CreatedAt: protocol.NewTimestamp(time.Now().UTC()),
 			Actor: req.Actor, Sponsor: req.Sponsor, Message: req.Message,
 			SourceCommit: req.Commit, SourceRequest: req.SourceRequest,
 			ClientVersion: clientVersion, ImageDigest: imageDigest,
 			Processes: processes, Routes: routes,
-			Vars: cloneVars(m.Vars), Bindings: cloneVars(m.Bindings),
+			Vars: cloneVars(m.Vars), Bindings: bindings,
 		}
 		v.SpecDigest, err = records.VersionSpecDigest(v)
 		if err != nil {
@@ -443,6 +447,28 @@ func cloneVars(vars map[string]string) map[string]string {
 		copy[key] = value
 	}
 	return copy
+}
+
+func captureVersionBindings(root, appID string, bindings map[string]string) (map[string]records.VersionBinding, error) {
+	result := make(map[string]records.VersionBinding, len(bindings))
+	for binding, resourceName := range bindings {
+		resource, err := records.LoadResource(root, resourceName)
+		if err != nil {
+			return nil, fmt.Errorf("capture Resource %q for binding %s: %w", resourceName, binding, err)
+		}
+		granted := false
+		for _, grant := range resource.Grants {
+			if grant == appID {
+				granted = true
+				break
+			}
+		}
+		if !granted {
+			return nil, fmt.Errorf("capture Resource %q for binding %s: App %q grant was revoked", resourceName, binding, appID)
+		}
+		result[binding] = records.VersionBinding{Resource: resourceName, Kind: resource.Kind}
+	}
+	return result, nil
 }
 
 func writeFailure(root, operationID, action string, start time.Time, stage, message string, cause error) error {

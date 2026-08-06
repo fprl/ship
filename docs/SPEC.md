@@ -684,8 +684,8 @@ variable.
 
 ### 14.2 SQLite
 
-A SQLite Resource owns `data/database.sqlite`. Its binding mounts the Resource
-directory at `/resources/<BINDING>` and materializes
+A SQLite Resource owns `data/database.sqlite`. Its binding mounts the Resource's
+`data/` directory at `/resources/<BINDING>` and materializes
 `<BINDING>=/resources/<BINDING>/database.sqlite`.
 
 SQLite is distinct from a generic volume because Ship may provide integrity

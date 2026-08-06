@@ -300,7 +300,9 @@ func TestCreateProcessContainerProjectsGrantedResources(t *testing.T) {
 		}
 	}
 	v := testVersion("none")
-	v.Bindings = map[string]string{"FILES": "files", "DATABASE": "db"}
+	v.Bindings = map[string]records.VersionBinding{
+		"FILES": {Resource: "files", Kind: "volume"}, "DATABASE": {Resource: "db", Kind: "sqlite"},
+	}
 	var createArgs []string
 	old := PodmanRun
 	t.Cleanup(func() { PodmanRun = old })
@@ -351,7 +353,7 @@ func TestCreateProcessContainerRefusesRevokedBindingBeforePodman(t *testing.T) {
 		t.Fatal(err)
 	}
 	v := testVersion("none")
-	v.Bindings = map[string]string{"DATABASE": "db"}
+	v.Bindings = map[string]records.VersionBinding{"DATABASE": {Resource: "db", Kind: "sqlite"}}
 	calls := 0
 	old := PodmanRun
 	t.Cleanup(func() { PodmanRun = old })
@@ -365,6 +367,48 @@ func TestCreateProcessContainerRefusesRevokedBindingBeforePodman(t *testing.T) {
 	}
 	if calls != 0 {
 		t.Fatalf("Podman called after revoked grant: %d", calls)
+	}
+}
+
+func TestKindSwapChangesSpecDigestAndRefusesStartBeforePodman(t *testing.T) {
+	root := t.TempDir()
+	resource := records.Resource{Schema: 1, ID: "r_db", Name: "db", Kind: "sqlite", Grants: []string{"a_slice"}}
+	if err := records.CreateResource(root, resource); err != nil {
+		t.Fatal(err)
+	}
+	v := testVersion("none")
+	v.Bindings = map[string]records.VersionBinding{"DATABASE": {Resource: "db", Kind: "sqlite"}}
+	oldDigest, err := records.VersionSpecDigest(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacement := v
+	replacement.Bindings = map[string]records.VersionBinding{"DATABASE": {Resource: "db", Kind: "volume"}}
+	newDigest, err := records.VersionSpecDigest(replacement)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if oldDigest == newDigest {
+		t.Fatalf("kind swap did not change execution-spec digest: %q", oldDigest)
+	}
+
+	resource.Kind = "volume"
+	if err := records.SaveResource(root, resource); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	oldPodman := PodmanRun
+	t.Cleanup(func() { PodmanRun = oldPodman })
+	PodmanRun = func(_ context.Context, _ ...string) ([]byte, error) {
+		calls++
+		return nil, nil
+	}
+	_, err = CreateProcessContainer(root, v, "web")
+	if !errors.Is(err, ErrResourceKindChanged) || !strings.Contains(err.Error(), `Resource "db"`) || !strings.Contains(err.Error(), "captured") {
+		t.Fatalf("kind-swapped start error = %v", err)
+	}
+	if calls != 0 {
+		t.Fatalf("Podman called after kind-swapped binding refusal: %d", calls)
 	}
 }
 

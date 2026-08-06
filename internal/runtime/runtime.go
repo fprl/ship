@@ -51,6 +51,10 @@ var ErrResourceGrantRevoked = errors.New("resource grant revoked")
 // Resource that cannot be loaded at start time.
 var ErrResourceUnavailable = errors.New("resource unavailable")
 
+// ErrResourceKindChanged is returned when a retained Version's Resource
+// projection no longer matches the Resource kind captured at creation.
+var ErrResourceKindChanged = errors.New("resource kind changed")
+
 var imageDigestPattern = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
 
 // NormalizeImageDigest accepts Podman's bare image ID and the OCI-style
@@ -109,6 +113,9 @@ func (e *BindingGrantError) Error() string {
 	if errors.Is(e.Cause, ErrResourceGrantRevoked) {
 		return fmt.Sprintf("start refused: Resource %q grant for App %q was revoked (binding %q, Version %q)", e.Resource, e.App, e.Binding, e.Version)
 	}
+	if errors.Is(e.Cause, ErrResourceKindChanged) {
+		return fmt.Sprintf("start refused: Resource %q kind changed for binding %q in Version %q: %v", e.Resource, e.Binding, e.Version, e.Cause)
+	}
 	return fmt.Sprintf("start refused: Resource %q is unavailable for binding %q in Version %q: %v", e.Resource, e.Binding, e.Version, e.Cause)
 }
 
@@ -136,7 +143,8 @@ func bindingProjections(root string, v records.Version) ([]bindingProjection, er
 	sort.Strings(bindings)
 	projections := make([]bindingProjection, 0, len(bindings))
 	for _, binding := range bindings {
-		resourceName := v.Bindings[binding]
+		captured := v.Bindings[binding]
+		resourceName := captured.Resource
 		resource, err := records.LoadResource(root, resourceName)
 		if err != nil {
 			return nil, &BindingGrantError{App: v.App, Version: v.ID, Binding: binding, Resource: resourceName, Cause: fmt.Errorf("%w: %v", ErrResourceUnavailable, err)}
@@ -150,6 +158,12 @@ func bindingProjections(root string, v records.Version) ([]bindingProjection, er
 		}
 		if !granted {
 			return nil, &BindingGrantError{App: v.App, Version: v.ID, Binding: binding, Resource: resourceName, Cause: ErrResourceGrantRevoked}
+		}
+		if resource.Kind != captured.Kind {
+			return nil, &BindingGrantError{
+				App: v.App, Version: v.ID, Binding: binding, Resource: resourceName,
+				Cause: fmt.Errorf("%w: captured %q, current %q", ErrResourceKindChanged, captured.Kind, resource.Kind),
+			}
 		}
 		mount := "type=bind,src=" + filepath.Join(root, "resources", resource.ID, "data") + ",dst=/resources/" + binding + ",idmap"
 		environment := "/resources/" + binding

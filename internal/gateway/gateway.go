@@ -244,6 +244,8 @@ func resourceError(requestID, operation string, err error) protocol.Response {
 		code, message = protocol.CodeNotFound, err.Error()
 	case errors.Is(err, workflow.ErrResourceHasGrants):
 		code, message = protocol.CodeProtocolViolation, err.Error()
+	case errors.Is(err, workflow.ErrResourceInUse):
+		code, message = protocol.CodeProtocolViolation, err.Error()
 	case strings.Contains(err.Error(), "invalid Resource name"):
 		code, message = protocol.CodeInvalidName, err.Error()
 	case strings.Contains(err.Error(), "not found") && strings.Contains(err.Error(), "App"):

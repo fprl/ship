@@ -261,6 +261,15 @@ resource_remove_while_granted() {
   return 0
 }
 
+stop_resource_fixture() {
+  if ! ssh_proof_script <<'EOF'; then
+podman ps --filter label=ship.managed=true --filter label=ship.app=a_slice -q | xargs -r podman stop
+EOF
+    failure "RESOURCE_STOP_RUNNING_FAILED: unable to stop the fixture App's running execution"
+    return 1
+  fi
+}
+
 run_real_phase() {
   local phase="$1"
   shift
@@ -416,6 +425,22 @@ TOML
   if ! response="$("${REPO_ROOT}/dist/ship" resource revoke "${RESOURCE_NAME}" --app "${RESOURCE_APP_ID}" --json)" || \
     ! jq -e ' .ok == true and (.result.grants | length) == 0' <<<"${response}" >/dev/null; then
     failure "RESOURCE_REVOKE_INVALID: Resource revoke did not remove the fixture grant"
+    return 1
+  fi
+
+  local remove_status
+  if response="$("${REPO_ROOT}/dist/ship" resource remove "${RESOURCE_NAME}" --json)"; then
+    remove_status=0
+  else
+    remove_status=$?
+  fi
+  if [[ "${remove_status}" == 0 ]] || \
+    ! jq -e '.ok == false and .error.code == "protocol_violation" and (.error.message | contains("is projected by running container(s) "))' <<<"${response}" >/dev/null; then
+    failure "RESOURCE_REMOVE_WHILE_RUNNING_NOT_REFUSED: running Resource removal was not refused with its in-use cause"
+    return 1
+  fi
+
+  if ! stop_resource_fixture; then
     return 1
   fi
   if ! response="$("${REPO_ROOT}/dist/ship" resource remove "${RESOURCE_NAME}" --json)" || \

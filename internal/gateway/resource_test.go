@@ -10,6 +10,7 @@ import (
 
 	"ship/internal/protocol"
 	"ship/internal/records"
+	shipruntime "ship/internal/runtime"
 	"ship/internal/version"
 	"ship/internal/workflow"
 )
@@ -17,6 +18,9 @@ import (
 func TestResourceGatewayDispatchLifecycleAndAuthorization(t *testing.T) {
 	root := t.TempDir()
 	setupApp(t, root)
+	oldFindManaged := workflow.FindManaged
+	t.Cleanup(func() { workflow.FindManaged = oldFindManaged })
+	workflow.FindManaged = func(string) ([]shipruntime.ManagedContainer, error) { return nil, nil }
 
 	created := run(t, "m_bootstrap", request(t, "resource.create", "", protocol.ResourceCreateArgs{Kind: "volume", Name: "shared-files"}))
 	if !created.OK {
@@ -45,6 +49,20 @@ func TestResourceGatewayDispatchLifecycleAndAuthorization(t *testing.T) {
 	unauthorized := run(t, "m_missing", request(t, "resource.create", "", protocol.ResourceCreateArgs{Kind: "volume", Name: "not-created"}))
 	if unauthorized.OK || unauthorized.Error.Code != protocol.CodeUnauthorized {
 		t.Fatalf("unauthorized resource.create = %#v", unauthorized)
+	}
+}
+
+func TestResourceErrorNamesRunningContainer(t *testing.T) {
+	err := &workflow.ResourceRunningContainersError{
+		Resource:   "shared-files",
+		Containers: []string{"ship-a_demo-v_7-web"},
+	}
+	response := resourceError("request", "remove Resource", err)
+	if response.OK || response.Error.Code != protocol.CodeProtocolViolation {
+		t.Fatalf("resourceError response = %#v", response)
+	}
+	if !strings.Contains(response.Error.Message, "ship-a_demo-v_7-web") {
+		t.Fatalf("resourceError message = %q", response.Error.Message)
 	}
 }
 

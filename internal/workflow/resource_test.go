@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -16,6 +17,9 @@ import (
 
 func TestResourceLifecycleUsesResourceLockAndKeepsGrantedBytes(t *testing.T) {
 	root := t.TempDir()
+	oldFindManaged := FindManaged
+	t.Cleanup(func() { FindManaged = oldFindManaged })
+	FindManaged = func(string) ([]shipruntime.ManagedContainer, error) { return nil, nil }
 	when := protocol.NewTimestamp(resourceTestTime())
 	if err := records.CreateMember(root, records.Member{Schema: 1, ID: "m_owner", Name: "owner", Role: "owner", CreatedAt: when, PublicKeyFingerprints: []string{"SHA256:AA"}}); err != nil {
 		t.Fatal(err)
@@ -56,6 +60,102 @@ func TestResourceLifecycleUsesResourceLockAndKeepsGrantedBytes(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, "resources", "r_shop-db")); !os.IsNotExist(err) {
 		t.Fatalf("removed Resource still present, err=%v", err)
+	}
+}
+
+func TestResourceRemoveBlocksRunningProjectedContainerButAllowsStopped(t *testing.T) {
+	root, base, _ := deployFixture(t, true)
+	resource := records.Resource{Schema: 1, ID: "r_db", Name: "db", Kind: "sqlite", Grants: []string{"a_shop"}}
+	if err := records.CreateResource(root, resource); err != nil {
+		t.Fatal(err)
+	}
+	version := base
+	version.ID = "v_3"
+	version.Bindings = map[string]records.VersionBinding{"DATABASE": {Resource: "db", Kind: "sqlite"}}
+	var err error
+	version.SpecDigest, err = records.VersionSpecDigest(version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := records.CreateVersion(root, version); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RevokeResource(root, "db", "a_shop"); err != nil {
+		t.Fatal(err)
+	}
+
+	oldPodman := shipruntime.PodmanRun
+	oldFindManaged := FindManaged
+	t.Cleanup(func() { shipruntime.PodmanRun = oldPodman; FindManaged = oldFindManaged })
+	shipruntime.PodmanRun = func(_ context.Context, args ...string) ([]byte, error) {
+		if args[0] != "ps" {
+			return nil, nil
+		}
+		return []byte(`[{
+			"Id":"container-id","Names":["ship-a_shop-v_3-web"],
+			"Labels":{"ship.managed":"true","ship.app":"a_shop","ship.version":"v_3","ship.process":"web","ship.spec":"` + version.SpecDigest + `"},
+			"State":"running"
+		}]`), nil
+	}
+
+	err = RemoveResource(root, "db")
+	var inUse *ResourceRunningContainersError
+	if !errors.As(err, &inUse) || !errors.Is(err, ErrResourceInUse) || !strings.Contains(err.Error(), "container-id") {
+		t.Fatalf("running projected Resource remove = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "resources", "r_db", "data", "database.sqlite")); err != nil {
+		t.Fatalf("blocked remove changed Resource data: %v", err)
+	}
+
+	shipruntime.PodmanRun = func(_ context.Context, args ...string) ([]byte, error) {
+		if args[0] != "ps" {
+			return nil, nil
+		}
+		return []byte(`[{"Id":"container-id","Names":["ship-a_shop-v_3-web"],"Labels":{"ship.managed":"true","ship.app":"a_shop","ship.version":"v_3"},"State":"exited"}]`), nil
+	}
+	if err := RemoveResource(root, "db"); err != nil {
+		t.Fatalf("stopped projected Resource remove = %v", err)
+	}
+}
+
+func TestKindSwapRefusesMatchingContainerReuseBeforeMutation(t *testing.T) {
+	root, version, _ := deployFixture(t, true)
+	resource := records.Resource{Schema: 1, ID: "r_db", Name: "db", Kind: "sqlite", Grants: []string{"a_shop"}}
+	if err := records.CreateResource(root, resource); err != nil {
+		t.Fatal(err)
+	}
+	version.Bindings = map[string]records.VersionBinding{"DATABASE": {Resource: "db", Kind: "sqlite"}}
+	var err error
+	version.SpecDigest, err = records.VersionSpecDigest(version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resource.Kind = "volume"
+	if err := records.SaveResource(root, resource); err != nil {
+		t.Fatal(err)
+	}
+
+	oldHooks := saveWorkflowHooks()
+	t.Cleanup(func() { restoreWorkflowHooks(oldHooks) })
+	managed := shipruntime.ManagedContainer{ID: "running", Running: true, Labels: map[string]string{
+		"ship.managed": "true", "ship.app": version.App, "ship.version": version.ID,
+		"ship.process": "web", "ship.spec": version.SpecDigest,
+	}}
+	FindManaged = func(string) ([]shipruntime.ManagedContainer, error) {
+		return []shipruntime.ManagedContainer{managed}, nil
+	}
+	CreateProcessContainer = func(string, records.Version, string) (string, error) {
+		t.Fatal("kind-swapped matching container was recreated")
+		return "", nil
+	}
+	RemoveExecution = func(string) error {
+		t.Fatal("kind-swapped matching container was removed")
+		return nil
+	}
+
+	_, _, err = ensureProcessContainer(root, version, "web", []shipruntime.ManagedContainer{managed})
+	if !errors.Is(err, shipruntime.ErrResourceKindChanged) || !strings.Contains(err.Error(), `Resource "db"`) {
+		t.Fatalf("kind-swapped reuse error = %v", err)
 	}
 }
 
