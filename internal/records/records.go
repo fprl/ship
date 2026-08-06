@@ -322,7 +322,7 @@ func publishRecordDir(parent, name string, files map[string][]byte) error {
 			return err
 		}
 	}
-	if err := syncTree(tmp); err != nil {
+	if err := SyncTree(tmp); err != nil {
 		return err
 	}
 	if _, err := os.Stat(dest); err == nil {
@@ -334,7 +334,7 @@ func publishRecordDir(parent, name string, files map[string][]byte) error {
 		}
 		return err
 	}
-	return syncDir(parent)
+	return SyncDir(parent)
 }
 
 func ensureDir(path string) error { return os.MkdirAll(path, 0700) }
@@ -364,7 +364,8 @@ func writeFileSync(path string, data []byte, mode os.FileMode) error {
 	return nil
 }
 
-func syncDir(path string) error {
+// SyncDir flushes a directory's entry updates to stable storage.
+func SyncDir(path string) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return err
@@ -373,7 +374,8 @@ func syncDir(path string) error {
 	return f.Sync()
 }
 
-func syncTree(path string) error {
+// SyncTree flushes every file and directory below path to stable storage.
+func SyncTree(path string) error {
 	entries, err := os.ReadDir(path)
 	if err != nil {
 		return err
@@ -381,7 +383,7 @@ func syncTree(path string) error {
 	for _, e := range entries {
 		p := filepath.Join(path, e.Name())
 		if e.IsDir() {
-			if err := syncTree(p); err != nil {
+			if err := SyncTree(p); err != nil {
 				return err
 			}
 		} else {
@@ -396,7 +398,7 @@ func syncTree(path string) error {
 			}
 		}
 	}
-	return syncDir(path)
+	return SyncDir(path)
 }
 
 // WriteImmutableFile publishes one file without replacing an existing path.
@@ -439,7 +441,7 @@ func publishFile(path string, data []byte, replace bool) error {
 			}
 			return err
 		}
-		if err = syncDir(parent); err != nil {
+		if err = SyncDir(parent); err != nil {
 			return err
 		}
 		return nil
@@ -447,7 +449,7 @@ func publishFile(path string, data []byte, replace bool) error {
 	if err = os.Rename(tmpPath, path); err != nil {
 		return err
 	}
-	return syncDir(parent)
+	return SyncDir(parent)
 }
 
 // WriteMutableRef atomically replaces a product-managed mutable reference.

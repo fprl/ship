@@ -194,8 +194,8 @@ func run(t *testing.T, identity string, data []byte) protocol.Response {
 
 func TestVersionCreateBindsUploadCommitAndIsIdempotent(t *testing.T) {
 	root, commit, sourceRequest := versionCreateFixture(t)
-	old := systemdRun
-	t.Cleanup(func() { systemdRun = old })
+	oldRun, oldActive := systemdRun, systemdUnitActive
+	t.Cleanup(func() { systemdRun, systemdUnitActive = oldRun, oldActive })
 	var launched []string
 	systemdRun = func(args ...string) error {
 		launched = append(launched, args[4])
@@ -204,9 +204,14 @@ func TestVersionCreateBindsUploadCommitAndIsIdempotent(t *testing.T) {
 			t.Fatalf("operation at launch = %#v, err=%v", op, err)
 		}
 		if len(launched) == 2 {
-			return errors.New("unit already active")
+			return errors.New("Unit ship-op-" + args[4] + ".service already loaded or has a fragment file")
 		}
 		return nil
+	}
+	var activeQueries []string
+	systemdUnitActive = func(unit string) bool {
+		activeQueries = append(activeQueries, unit)
+		return unit == "ship-op-"+launched[0]+".service"
 	}
 	args := protocol.VersionCreateArgs{Commit: commit, SourceRequest: sourceRequest, Message: "hello"}
 	first := run(t, "m_bootstrap", request(t, "version.create", "demo", args))
@@ -214,7 +219,7 @@ func TestVersionCreateBindsUploadCommitAndIsIdempotent(t *testing.T) {
 		t.Fatalf("first create = %#v, launched=%q", first, launched)
 	}
 	second := run(t, "m_bootstrap", request(t, "version.create", "demo", args))
-	if !second.OK || len(launched) != 2 {
+	if !second.OK || len(launched) != 2 || len(activeQueries) != 1 {
 		t.Fatalf("idempotent create = %#v, launched=%q", second, launched)
 	}
 	aValue, _ := protocol.DecodeResult("version.create", first.Result)
@@ -235,6 +240,31 @@ func TestVersionCreateBindsUploadCommitAndIsIdempotent(t *testing.T) {
 	third := run(t, "m_bootstrap", request(t, "version.create", "demo", args))
 	if !third.OK || len(launched) != 2 {
 		t.Fatalf("terminal retry = %#v, launched=%q", third, launched)
+	}
+}
+
+func TestVersionCreateRelaunchFailsWhenUnitIsInactive(t *testing.T) {
+	_, commit, sourceRequest := versionCreateFixture(t)
+	oldRun, oldActive := systemdRun, systemdUnitActive
+	t.Cleanup(func() { systemdRun, systemdUnitActive = oldRun, oldActive })
+	launches := 0
+	systemdRun = func(args ...string) error {
+		launches++
+		if launches == 1 {
+			return nil
+		}
+		return errors.New("Unit ship-op-" + args[4] + ".service already loaded or has a fragment file")
+	}
+	systemdUnitActive = func(string) bool { return false }
+
+	args := protocol.VersionCreateArgs{Commit: commit, SourceRequest: sourceRequest}
+	first := run(t, "m_bootstrap", request(t, "version.create", "demo", args))
+	if !first.OK {
+		t.Fatalf("first create = %#v", first)
+	}
+	second := run(t, "m_bootstrap", request(t, "version.create", "demo", args))
+	if second.OK || second.Error == nil || launches != 2 {
+		t.Fatalf("inactive relaunch = %#v, launches=%d", second, launches)
 	}
 }
 

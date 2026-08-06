@@ -43,6 +43,13 @@ var systemdRun = func(args ...string) error {
 	return nil
 }
 
+// systemdUnitActive is the only gateway-owned unit state query. Tests replace
+// it to verify retry behavior without requiring systemd on the development
+// host.
+var systemdUnitActive = func(unit string) bool {
+	return exec.Command("systemctl", "is-active", "--quiet", unit).Run() == nil
+}
+
 var authorizedKeysFile = "/etc/ship/authorized_keys"
 
 // Run reads one bounded request and writes exactly one response line. The
@@ -347,22 +354,21 @@ func resumeVersionOperation(root, requestID string, operation records.OperationR
 		return failure(requestID, protocol.CodeProtocolViolation, "could not inspect operation result")
 	}
 
-	if err := launchOperation(operation.ID); err != nil && !isAlreadyActiveUnitError(err) {
-		return failure(requestID, protocol.CodeProtocolViolation, "could not relaunch operation")
+	if err := launchOperation(operation.ID); err != nil {
+		unit := operationUnit(operation.ID)
+		if !systemdUnitActive(unit) {
+			return failure(requestID, protocol.CodeProtocolViolation, "could not relaunch operation")
+		}
 	}
 	return protocol.NewResult(requestID, operationResult(operation.Action, operation.ID))
 }
 
 func launchOperation(operationID string) error {
-	unit := "ship-op-" + operationID + ".service"
-	return systemdRun("--unit="+unit, "--property=KillMode=process", "/usr/local/bin/ship", "_operation-run", operationID)
+	return systemdRun("--unit="+operationUnit(operationID), "--property=KillMode=process", "/usr/local/bin/ship", "_operation-run", operationID)
 }
 
-func isAlreadyActiveUnitError(err error) bool {
-	message := strings.ToLower(err.Error())
-	return strings.Contains(message, "already active") ||
-		strings.Contains(message, "already running") ||
-		strings.Contains(message, "unit") && strings.Contains(message, "already exists")
+func operationUnit(operationID string) string {
+	return "ship-op-" + operationID + ".service"
 }
 
 func createOperation(root string, member records.Member, req protocol.Request, action, target, message string) protocol.Response {

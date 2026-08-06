@@ -41,16 +41,11 @@ func ensureAppRepo(root, appID string) (string, error) {
 		return "", err
 	}
 	repo := AppRepo(root, appID)
-	if info, err := os.Stat(repo); err == nil {
-		if !info.IsDir() {
-			return "", errors.New("App source repository is not a directory")
-		}
-		if err := validateAppRepo(repo); err != nil {
-			return "", fmt.Errorf("App source repository is not fully configured: %w", err)
+	if exists, err := existingAppRepo(repo); exists || err != nil {
+		if err != nil {
+			return "", err
 		}
 		return repo, nil
-	} else if !os.IsNotExist(err) {
-		return "", err
 	}
 	tmp, err := os.MkdirTemp(reposDir, "."+appID+".tmp-")
 	if err != nil {
@@ -86,24 +81,48 @@ func ensureAppRepo(root, appID string) (string, error) {
 	if err := validateAppRepo(tmp); err != nil {
 		return "", fmt.Errorf("configure App source repository: %w", err)
 	}
-	if _, err := os.Stat(repo); err == nil {
-		if err := validateAppRepo(repo); err != nil {
-			return "", fmt.Errorf("App source repository is not fully configured: %w", err)
+	if exists, err := existingAppRepo(repo); exists || err != nil {
+		if err != nil {
+			return "", err
 		}
 		return repo, nil
-	} else if !os.IsNotExist(err) {
-		return "", err
+	}
+	if err := records.SyncTree(tmp); err != nil {
+		return "", fmt.Errorf("durabilize App source repository: %w", err)
 	}
 	if err := os.Rename(tmp, repo); err != nil {
-		if os.IsExist(err) {
-			if validateErr := validateAppRepo(repo); validateErr != nil {
-				return "", fmt.Errorf("App source repository is not fully configured: %w", validateErr)
+		// Rename has replace semantics. Treat a target that appeared between
+		// the existence check and rename as the winner, then let the deferred
+		// cleanup discard this temporary tree.
+		if exists, existingErr := existingAppRepo(repo); exists || existingErr != nil {
+			if existingErr != nil {
+				return "", existingErr
 			}
 			return repo, nil
 		}
 		return "", err
 	}
+	if err := records.SyncDir(reposDir); err != nil {
+		return "", fmt.Errorf("durabilize App repository publication: %w", err)
+	}
 	return repo, nil
+}
+
+func existingAppRepo(repo string) (bool, error) {
+	info, err := os.Stat(repo)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !info.IsDir() {
+		return true, errors.New("App source repository is not a directory")
+	}
+	if err := validateAppRepo(repo); err != nil {
+		return true, fmt.Errorf("App source repository is not fully configured: %w", err)
+	}
+	return true, nil
 }
 
 func validateAppRepo(repo string) error {

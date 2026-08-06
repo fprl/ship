@@ -198,6 +198,16 @@ func TestEnsureAppRepoPublishesCompleteRepository(t *testing.T) {
 	if got, want := string(hook), "#!/bin/sh\nexec "+ShipBinaryPath+" _pre-receive\n"; got != want {
 		t.Fatalf("pre-receive hook = %q, want %q", got, want)
 	}
+	assertNoTemporaryAppRepo(t, root)
+}
+
+func TestEnsureAppRepoCleansTemporaryRepositoryOnFailure(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("PATH", filepath.Join(t.TempDir(), "empty"))
+	if _, err := EnsureAppRepo(root, "a_demo"); err == nil {
+		t.Fatal("repository creation unexpectedly succeeded without git")
+	}
+	assertNoTemporaryAppRepo(t, root)
 }
 
 func TestEnsureAppRepoDoesNotReturnPartialRepository(t *testing.T) {
@@ -208,6 +218,19 @@ func TestEnsureAppRepoDoesNotReturnPartialRepository(t *testing.T) {
 	}
 	if _, err := EnsureAppRepo(root, "a_demo"); err == nil {
 		t.Fatal("partial repository was returned")
+	}
+}
+
+func assertNoTemporaryAppRepo(t *testing.T, root string) {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Join(root, "source", "repos"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".a_demo.tmp-") {
+			t.Fatalf("temporary App repository remained: %s", entry.Name())
+		}
 	}
 }
 
