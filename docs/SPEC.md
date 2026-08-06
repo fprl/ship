@@ -454,9 +454,10 @@ A first push carries the commit's full reachable history; repeat pushes send
 only what changed (P9b measured 16,793,278 bytes for a first import and 775
 bytes for a one-line follow-up).
 Ship owns no snapshot, ignore or negotiation engine. Git LFS and implicit
-submodule content are out of v0. The named fallback, if standard push
-proves unworkable, is a `git archive HEAD` tar of the same commit through
-the envelope body — still commit-only.
+submodule content are out of v0: the box refuses both at `version.create`,
+against the bound commit and before any operation exists. The named fallback,
+if standard push proves unworkable, is a `git archive HEAD` tar of the same
+commit through the envelope body — still commit-only.
 
 Version creation holds the App lock for ID allocation and publication, but the
 expensive source upload and image build SHOULD occur outside that lock when the
@@ -1002,8 +1003,17 @@ the cause and replacement invariant.
   a defect.
 - v0 accepts a full-history first push, and refuses SHA-256 repositories,
   shallow clones, Git LFS and implicit submodule content. SHA-256 rejection
-  is server-enforced and proven; the client pre-checks all four for a clear
-  message, since P9 did not prove git's shallow-push behavior.
+  is enforced at receive and pre-checked by the client; shallow clones are
+  refused by the client because git's shallow-push behavior remains unproven;
+  Git LFS and implicit submodule content are enforced by the box against the
+  bound commit at `version.create`. The box never trusts a client precheck it
+  cannot attest.
+- **Client-only content validation is rejected, with cause:** a credential can
+  invoke `git-receive-pack` and `version.create` directly because Ship serves
+  delegated agents, and the box cannot attest that any client ran. Replacement
+  invariant: no operation is created for a commit containing gitlinks or
+  LFS-filtered paths; the box enforces this server-side against the bound
+  commit. Client checks are limited to local-only facts.
 - Rejected, with cause: fixing the hand-rolled negotiation (keeps an
   unowned GC problem and re-derives git's machinery without its resume or
   receipts); synthetic commits over push (orphans resend everything, and

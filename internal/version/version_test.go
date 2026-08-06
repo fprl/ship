@@ -221,6 +221,84 @@ func TestEnsureAppRepoDoesNotReturnPartialRepository(t *testing.T) {
 	}
 }
 
+func TestInspectCommitContentUsesBoundCommit(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		kind error
+		path string
+	}{
+		{name: "gitlink", kind: ErrSubmodule, path: "vendor/dep"},
+		{name: "lfs", kind: ErrLFS, path: "asset.bin"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo, commit := contentFixture(t, tc.name)
+			err := InspectCommitContent(repo, commit)
+			var refusal *ContentRefusalError
+			if !errors.As(err, &refusal) || !errors.Is(err, tc.kind) {
+				t.Fatalf("error = %T %v, want %T", err, err, refusal)
+			}
+			if len(refusal.Paths) != 1 || refusal.Paths[0] != tc.path || refusal.Remaining != 0 {
+				t.Fatalf("refusal = %#v, want path %q", refusal, tc.path)
+			}
+			if !strings.Contains(err.Error(), tc.path) {
+				t.Fatalf("error = %q, does not name %q", err, tc.path)
+			}
+		})
+	}
+}
+
+func TestInspectCommitContentAllowsCleanAndUnmatchedLFSAttribute(t *testing.T) {
+	for _, name := range []string{"clean", "unmatched-lfs"} {
+		t.Run(name, func(t *testing.T) {
+			repo, commit := contentFixture(t, name)
+			if err := InspectCommitContent(repo, commit); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func contentFixture(t *testing.T, kind string) (string, string) {
+	t.Helper()
+	work := filepath.Join(t.TempDir(), "work")
+	bare := filepath.Join(t.TempDir(), "app.git")
+	runTestCommand(t, "git", "init", "--quiet", work)
+	runTestCommand(t, "git", "-C", work, "config", "user.email", "test@example.invalid")
+	runTestCommand(t, "git", "-C", work, "config", "user.name", "Ship Test")
+	writeTestFile(t, filepath.Join(work, "tracked.txt"), "content\n")
+	runTestCommand(t, "git", "-C", work, "add", "tracked.txt")
+	runTestCommand(t, "git", "-C", work, "commit", "--quiet", "-m", "base")
+
+	switch kind {
+	case "gitlink":
+		base := strings.TrimSpace(string(runTestCommand(t, "git", "-C", work, "rev-parse", "HEAD")))
+		runTestCommand(t, "git", "-C", work, "update-index", "--add", "--cacheinfo", "160000,"+base+",vendor/dep")
+		runTestCommand(t, "git", "-C", work, "commit", "--quiet", "-m", "gitlink")
+	case "lfs":
+		writeTestFile(t, filepath.Join(work, ".gitattributes"), "*.bin filter=lfs diff=lfs merge=lfs -text\n")
+		writeTestFile(t, filepath.Join(work, "asset.bin"), "binary fixture\n")
+		runTestCommand(t, "git", "-C", work, "add", ".gitattributes")
+		blob := strings.TrimSpace(string(runTestCommand(t, "git", "-C", work, "hash-object", "--no-filters", "-w", "asset.bin")))
+		runTestCommand(t, "git", "-C", work, "update-index", "--add", "--cacheinfo", "100644,"+blob+",asset.bin")
+		tree := strings.TrimSpace(string(runTestCommand(t, "git", "-C", work, "write-tree")))
+		parent := strings.TrimSpace(string(runTestCommand(t, "git", "-C", work, "rev-parse", "HEAD")))
+		commit := strings.TrimSpace(string(runTestCommand(t, "git", "-C", work, "commit-tree", tree, "-p", parent, "-m", "lfs")))
+		runTestCommand(t, "git", "-C", work, "update-ref", "HEAD", commit)
+	case "unmatched-lfs":
+		writeTestFile(t, filepath.Join(work, ".gitattributes"), "*.bin filter=lfs diff=lfs merge=lfs -text\n")
+		runTestCommand(t, "git", "-C", work, "add", ".gitattributes")
+		runTestCommand(t, "git", "-C", work, "commit", "--quiet", "-m", "unmatched lfs rule")
+	case "clean":
+	default:
+		t.Fatalf("unknown fixture kind %q", kind)
+	}
+
+	runTestCommand(t, "git", "init", "--bare", "--quiet", bare)
+	runTestCommand(t, "git", "-C", work, "push", "--quiet", bare, "HEAD:refs/heads/main")
+	commit := strings.TrimSpace(string(runTestCommand(t, "git", "--git-dir="+bare, "rev-parse", "refs/heads/main")))
+	return bare, commit
+}
+
 func assertNoTemporaryAppRepo(t *testing.T, root string) {
 	t.Helper()
 	entries, err := os.ReadDir(filepath.Join(root, "source", "repos"))

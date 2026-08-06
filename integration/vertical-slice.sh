@@ -113,6 +113,76 @@ run_slice_version() {
   if ! run_product_probe_with_timeout "RUN_SLICE_OPERATION_NOT_FOUND" "${RUN_DIR}/missing-operation-output" 30 fixture_missing_operation; then return 1; fi
   missing_status="$(<"${RUN_DIR}/missing-operation-status")"
   if (( missing_status == 0 )) || ! jq -e '.ok == false and .error.code == "not_found"' < <(tail -n 1 "${RUN_DIR}/missing-operation-output") >/dev/null; then failure "RUN_SLICE_OPERATION_NOT_FOUND_NOT_REPORTED: missing operation did not return named not_found envelope"; return 1; fi
+
+  run_slice_box_content_refusal_gitlink_bypass
+}
+
+run_slice_box_content_refusal_gitlink_bypass() {
+  local bypass_dir base_commit commit source_request request_json response_1 response_2
+  local message_1 message_2 operations_before operations_after versions_before versions_after ssh_command
+  bypass_dir="${RUN_DIR}/gitlink-bypass-fixture"
+  mkdir -p -- "${bypass_dir}"
+  if ! (cd -- "${bypass_dir}" &&
+    git init -q &&
+    git config user.name "Ship proof" &&
+    git config user.email "ship-proof@example.invalid" &&
+    printf '%s\n' 'FROM docker.io/library/python:3-alpine' >Dockerfile &&
+    printf '%s\n' 'app = "slice"' >app.toml &&
+    git add Dockerfile app.toml &&
+    git commit -qm gitlink-base); then
+    failure "RUN_SLICE_BOX_CONTENT_REFUSAL_GITLINK_BYPASS_FIXTURE_FAILED: unable to create the clean base commit"
+    return 1
+  fi
+  base_commit="$(cd -- "${bypass_dir}" && git rev-parse HEAD)"
+  if ! (cd -- "${bypass_dir}" &&
+    git update-index --add --cacheinfo "160000,${base_commit},vendor/dep" &&
+    git commit -qm gitlink-content); then
+    failure "RUN_SLICE_BOX_CONTENT_REFUSAL_GITLINK_BYPASS_COMMIT_FAILED: unable to create the gitlink commit"
+    return 1
+  fi
+  commit="$(cd -- "${bypass_dir}" && git rev-parse HEAD)"
+  source_request="bbbbbbbbbbbbbbbbbbbbbbbbbb"
+  ssh_command="ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile='${SHIP_KNOWN_HOSTS}' -i '${PRODUCT_IDENTITY}'"
+  if ! (cd -- "${bypass_dir}" && git -c "core.sshCommand=${ssh_command}" push --quiet "${SHIP_TARGET}:slice" "${commit}:refs/ship/upload/${source_request}"); then
+    failure "RUN_SLICE_BOX_CONTENT_REFUSAL_GITLINK_BYPASS_PUSH_FAILED: direct push to the upload ref was refused"
+    return 1
+  fi
+
+  operations_before="$(ssh_proof_script <<'EOF'
+find /var/lib/ship/operations -mindepth 1 -maxdepth 1 -type d -printf '%f\n' 2>/dev/null | sort
+EOF
+)"
+  versions_before="$(ssh_proof_script <<'EOF'
+find /var/lib/ship/apps/a_slice/versions -mindepth 1 -maxdepth 1 -type d -printf '%f\n' 2>/dev/null | sort
+EOF
+)"
+  request_json="$(jq -cn --arg request_id "${source_request}" --arg commit "${commit}" '{protocol:1,request_id:$request_id,action:"version.create",app:"slice",args:{commit:$commit,source_request:$request_id},body_kind:"none",body_bytes:0,body_sha256:"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",client_version:"integration-bypass"}')"
+  if ! response_1="$(printf '%s\n' "${request_json}" | ssh_product)" || ! response_2="$(printf '%s\n' "${request_json}" | ssh_product)"; then
+    failure "RUN_SLICE_BOX_CONTENT_REFUSAL_GITLINK_BYPASS_REQUEST_FAILED: direct version.create request did not return a response"
+    return 1
+  fi
+  if ! jq -e '.ok == false and .error.code == "unsupported" and (.error.message | contains("v0 does not deploy submodule content")) and (.error.message | contains("vendor/dep"))' <<<"${response_1}" >/dev/null; then
+    failure "RUN_SLICE_BOX_CONTENT_REFUSAL_GITLINK_BYPASS_NOT_REFUSED: version.create did not name the gitlink refusal"
+    return 1
+  fi
+  message_1="$(jq -er '.error.message' <<<"${response_1}")"
+  message_2="$(jq -er '.error.message' <<<"${response_2}")"
+  if [[ "${message_1}" != "${message_2}" ]]; then
+    failure "RUN_SLICE_BOX_CONTENT_REFUSAL_GITLINK_BYPASS_RETRY_CHANGED: retry returned a different refusal"
+    return 1
+  fi
+  operations_after="$(ssh_proof_script <<'EOF'
+find /var/lib/ship/operations -mindepth 1 -maxdepth 1 -type d -printf '%f\n' 2>/dev/null | sort
+EOF
+)"
+  versions_after="$(ssh_proof_script <<'EOF'
+find /var/lib/ship/apps/a_slice/versions -mindepth 1 -maxdepth 1 -type d -printf '%f\n' 2>/dev/null | sort
+EOF
+)"
+  if [[ "${operations_before}" != "${operations_after}" || "${versions_before}" != "${versions_after}" ]]; then
+    failure "RUN_SLICE_BOX_CONTENT_REFUSAL_GITLINK_BYPASS_STATE_CREATED: refusal created an operation or Version"
+    return 1
+  fi
 }
 
 run_slice_deploy() {

@@ -1,6 +1,63 @@
-# Current packet: transport truthfulness corrections
+# Current packet: content refusal moves to the box
 
 **Status:** DONE. `go test ./...`, `go vet ./...` and all three integration
+scripts pass on the proof server, including the new
+`run_slice_box_content_refusal_gitlink_bypass` case that implements the
+exit test: a gitlink commit pushed directly to its upload ref (no client)
+is refused by `version.create` with the named cause and path, a retry is
+refused identically, and box operations and Versions are byte-identical
+before and after. Nothing pushed upstream: Franco's explicit approval is
+required.
+
+**Cause:** state model. The truthfulness packet put LFS/submodule refusal
+in the client, which makes the check advisory: a credential can invoke
+`git-receive-pack` and `version.create` directly (Ship is designed for
+delegated agents), and the box cannot attest that any client precheck ran,
+so the model still permits a Version built from an empty submodule
+directory or LFS pointer text. Reported; Franco chose server-only
+enforcement. The correct split: the client validates local-only facts the
+box can never see (dirty tree, shallow, object format); the box validates
+the content of the bound commit before an operation exists. One authority,
+one implementation — the client-side content inspection is removed, not
+duplicated.
+
+**Exit test:** on the proof server, a commit containing a gitlink pushed
+directly to its upload ref (bypassing `ship deploy`) is refused by
+`version.create` with a named cause, and no operation or Version exists
+afterwards.
+
+## Work
+
+- [x] Box: after binding the upload ref to the exact commit and before
+  persisting an operation, inspect that commit in the per-App bare repo:
+  refuse mode-160000 gitlinks and tracked paths whose `filter` attribute
+  resolves to `lfs` for that commit, with named paths, bounded reporting
+  and clear causes. No operation or Version may exist after refusal.
+- [x] Client: remove the content inspection added in 6059943 (`ErrSubmodule`,
+  `ErrLFS`, their helpers and tests); keep dirty, shallow and object-format
+  checks.
+- [x] SPEC: §7/§16 state the split (client = local facts, box = bound-commit
+  content); §19 records the rejected client-only alternative with cause.
+- [x] Tests: unit tests against a real bare repo for both refusals and a
+  clean pass; integration case that bypasses the client per the exit test.
+- [x] Gates plus ladder rerun, then commit.
+
+## Checks
+
+```sh
+go test ./...
+./integration/vertical-slice.sh
+./integration/rollback-reconcile.sh
+./integration/multi-process.sh
+git diff --check
+```
+
+---
+
+# Closed packet: transport truthfulness corrections
+
+**Status:** DONE (commit 6059943; its client-side content checks are
+superseded by the packet above). `go test ./...`, `go vet ./...` and all three integration
 scripts pass on the proof server after the changes (`vertical-slice.sh`,
 `rollback-reconcile.sh`, `multi-process.sh`). SPEC's P9b byte figures were
 verified against the frozen evidence, not transcribed from memory. Nothing

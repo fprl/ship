@@ -302,6 +302,13 @@ func createVersion(root string, member records.Member, req protocol.Request, arg
 	if bound != args.Commit {
 		return failure(req.RequestID, protocol.CodeProtocolViolation, "uploaded source does not match the requested commit")
 	}
+	if err := version.InspectCommitContent(repo, bound); err != nil {
+		var refusal *version.ContentRefusalError
+		if errors.As(err, &refusal) {
+			return failure(req.RequestID, protocol.CodeUnsupported, refusal.Error())
+		}
+		return failure(req.RequestID, protocol.CodeProtocolViolation, "could not inspect uploaded source")
+	}
 	// The repository check is outside the lock because EnsureAppRepo takes the
 	// same App lock. Recheck the idempotency key after it, then create the
 	// server-allocated operation while still holding the lock.
