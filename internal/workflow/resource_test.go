@@ -87,6 +87,7 @@ func TestResourceRemoveBlocksRunningProjectedContainerButAllowsStopped(t *testin
 	oldPodman := shipruntime.PodmanRun
 	oldFindManaged := FindManaged
 	t.Cleanup(func() { shipruntime.PodmanRun = oldPodman; FindManaged = oldFindManaged })
+	state := "running"
 	shipruntime.PodmanRun = func(_ context.Context, args ...string) ([]byte, error) {
 		if args[0] != "ps" {
 			return nil, nil
@@ -94,27 +95,61 @@ func TestResourceRemoveBlocksRunningProjectedContainerButAllowsStopped(t *testin
 		return []byte(`[{
 			"Id":"container-id","Names":["ship-a_shop-v_3-web"],
 			"Labels":{"ship.managed":"true","ship.app":"a_shop","ship.version":"v_3","ship.process":"web","ship.spec":"` + version.SpecDigest + `"},
-			"State":"running"
+			"State":"` + state + `"
 		}]`), nil
 	}
 
-	err = RemoveResource(root, "db")
-	var inUse *ResourceRunningContainersError
-	if !errors.As(err, &inUse) || !errors.Is(err, ErrResourceInUse) || !strings.Contains(err.Error(), "container-id") {
-		t.Fatalf("running projected Resource remove = %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(root, "resources", "r_db", "data", "database.sqlite")); err != nil {
-		t.Fatalf("blocked remove changed Resource data: %v", err)
-	}
-
-	shipruntime.PodmanRun = func(_ context.Context, args ...string) ([]byte, error) {
-		if args[0] != "ps" {
-			return nil, nil
+	for _, state = range []string{"running", "created", "paused", "mystery"} {
+		err = RemoveResource(root, "db")
+		var inUse *ResourceRunningContainersError
+		if !errors.As(err, &inUse) || !errors.Is(err, ErrResourceInUse) || !strings.Contains(err.Error(), "container-id") {
+			t.Fatalf("%s projected Resource remove = %v", state, err)
 		}
-		return []byte(`[{"Id":"container-id","Names":["ship-a_shop-v_3-web"],"Labels":{"ship.managed":"true","ship.app":"a_shop","ship.version":"v_3"},"State":"exited"}]`), nil
+		if _, err := os.Stat(filepath.Join(root, "resources", "r_db", "data", "database.sqlite")); err != nil {
+			t.Fatalf("blocked %s remove changed Resource data: %v", state, err)
+		}
 	}
+	state = "exited"
 	if err := RemoveResource(root, "db"); err != nil {
 		t.Fatalf("stopped projected Resource remove = %v", err)
+	}
+}
+
+func TestBoundResourceLocksSerializeResourceRemoval(t *testing.T) {
+	root, _, _ := deployFixture(t, true)
+	resource := records.Resource{Schema: 1, ID: "r_db", Name: "db", Kind: "sqlite"}
+	if err := records.CreateResource(root, resource); err != nil {
+		t.Fatal(err)
+	}
+	oldFindManaged := FindManaged
+	t.Cleanup(func() { FindManaged = oldFindManaged })
+	FindManaged = func(string) ([]shipruntime.ManagedContainer, error) { return nil, nil }
+	v := records.Version{App: "a_shop", Bindings: map[string]records.VersionBinding{"DATABASE": {Resource: "db", Kind: "sqlite"}}}
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	startDone := make(chan error, 1)
+	go func() {
+		startDone <- withVersionResourceLocks(root, v, func() error {
+			close(entered)
+			<-release
+			return nil
+		})
+	}()
+	<-entered
+
+	removeDone := make(chan error, 1)
+	go func() { removeDone <- RemoveResource(root, "db") }()
+	select {
+	case err := <-removeDone:
+		t.Fatalf("Resource remove entered while create/start window held lock: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	if err := <-startDone; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-removeDone; err != nil {
+		t.Fatal(err)
 	}
 }
 

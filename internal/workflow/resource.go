@@ -70,6 +70,33 @@ func withResourceLock(root, name string, fn func() error) error {
 	return fn()
 }
 
+// withVersionResourceLocks acquires every Resource bound by a Version once,
+// in the §9 sorted-name order. Callers hold the App lock before entering this
+// helper; the callback is kept to the narrow create/start window.
+func withVersionResourceLocks(root string, v records.Version, fn func() error) error {
+	if fn == nil {
+		return errors.New("nil Version Resource lock callback")
+	}
+	names := make([]string, 0, len(v.Bindings))
+	seen := make(map[string]struct{}, len(v.Bindings))
+	for _, binding := range v.Bindings {
+		if _, ok := seen[binding.Resource]; ok {
+			continue
+		}
+		seen[binding.Resource] = struct{}{}
+		names = append(names, binding.Resource)
+	}
+	sort.Strings(names)
+	var acquire func(int) error
+	acquire = func(index int) error {
+		if index == len(names) {
+			return fn()
+		}
+		return withResourceLock(root, names[index], func() error { return acquire(index + 1) })
+	}
+	return acquire(0)
+}
+
 func CreateResource(root, kind, name string) (records.Resource, error) {
 	var resource records.Resource
 	err := withResourceLock(root, name, func() error {
@@ -209,7 +236,7 @@ func runningResourceContainers(root, resourceName string) ([]string, error) {
 			return nil, fmt.Errorf("resource remove refused: could not observe managed containers for App %q: %w", app.ID, err)
 		}
 		for _, container := range observed {
-			if !container.Running || container.Labels["ship.managed"] != "true" || container.Labels["ship.app"] != app.ID {
+			if container.Terminal || container.Labels["ship.managed"] != "true" || container.Labels["ship.app"] != app.ID {
 				continue
 			}
 			versionID := container.Labels["ship.version"]

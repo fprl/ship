@@ -90,6 +90,10 @@ type ManagedContainer struct {
 	Name    string            `json:"name"`
 	Labels  map[string]string `json:"labels"`
 	Running bool              `json:"running"`
+	// Terminal is true only when Podman's observed state is definitively one
+	// of the states in which the container cannot mount or resume a Resource.
+	// An absent, unknown, or non-terminal state is deliberately false.
+	Terminal bool `json:"terminal"`
 }
 
 // ContainerName deterministically identifies an execution. It is an opaque
@@ -480,10 +484,34 @@ func parseContainers(data []byte) ([]ManagedContainer, error) {
 				_ = json.Unmarshal(item.Names, &name)
 			}
 		}
-		state := strings.ToLower(item.State + " " + item.Status)
-		result = append(result, ManagedContainer{ID: id, Name: name, Labels: item.Labels, Running: strings.Contains(state, "running")})
+		state := strings.TrimSpace(item.State)
+		if state == "" {
+			state = item.Status
+		}
+		state = strings.ToLower(state)
+		result = append(result, ManagedContainer{
+			ID:       id,
+			Name:     name,
+			Labels:   item.Labels,
+			Running:  hasContainerState(state, "running"),
+			Terminal: terminalContainerState(state),
+		})
 	}
 	return result, nil
+}
+
+func hasContainerState(state, wanted string) bool {
+	for _, token := range strings.Fields(state) {
+		token = strings.Trim(token, "()[]{}:;,.")
+		if token == wanted {
+			return true
+		}
+	}
+	return false
+}
+
+func terminalContainerState(state string) bool {
+	return hasContainerState(state, "exited") || hasContainerState(state, "stopped") || hasContainerState(state, "dead")
 }
 
 func defaultPodmanRun(ctx context.Context, args ...string) ([]byte, error) {

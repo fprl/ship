@@ -349,7 +349,12 @@ func ensureProcessContainer(root string, v records.Version, processName string, 
 			return "", false, err
 		}
 	}
-	name, err := CreateProcessContainer(root, v, processName)
+	var name string
+	err := withVersionResourceLocks(root, v, func() error {
+		var err error
+		name, err = CreateProcessContainer(root, v, processName)
+		return err
+	})
 	if err != nil {
 		return "", false, err
 	}

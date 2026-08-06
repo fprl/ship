@@ -88,6 +88,28 @@ func TestObservedPortAndFindManaged(t *testing.T) {
 	}
 }
 
+func TestFindManagedClassifiesResourceRemovalStatesFailClosed(t *testing.T) {
+	input := []byte(`[
+		{"Id":"created","State":"created"},
+		{"Id":"paused","State":"paused"},
+		{"Id":"exited","State":"exited"},
+		{"Id":"unknown","State":"mystery"}
+	]`)
+	containers, err := parseContainers(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(containers) != 4 {
+		t.Fatalf("containers = %#v", containers)
+	}
+	for _, container := range containers {
+		wantTerminal := container.ID == "exited"
+		if container.Terminal != wantTerminal {
+			t.Fatalf("container %s terminal = %v, want %v", container.ID, container.Terminal, wantTerminal)
+		}
+	}
+}
+
 func TestReadinessGateHTTPAndTimeout(t *testing.T) {
 	oldTimeout, oldEvery := readinessTimeout, readinessEvery
 	t.Cleanup(func() { readinessTimeout, readinessEvery = oldTimeout, oldEvery })
