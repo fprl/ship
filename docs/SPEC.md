@@ -1043,6 +1043,23 @@ and reports the rest, never retrying destructively. Registry interaction
 and cross-box are out. Estimated 100–150 lines, one lock file, no new
 records.
 
+### Decided by the v0 scope cut (2026-08-06, Franco)
+
+- **Deferred in cut order against the measured budget:** Resource
+  fork/restore/backup-integrity verification (basic SQLite Resource
+  create/attach/backup remains in slice 4); `secret set --from .env`; Member
+  CRUD (v0 keeps a fixed bootstrap owner; credential issuance stays);
+  custom-domain CRUD; webhooks. Cause: production Go is 6,418 lines against
+  the 5–7k ceiling with slices 4–5 unbuilt; the transport series bought
+  correctness, not headroom. The operations surface (`version start/stop/run`,
+  `restart`, `ps`, `logs`, `export`) is explicitly kept: a deploy tool without
+  inspection and restart is not usable, so it is cut only as a last resort,
+  and that resort was not taken. Replacement invariant: deferred means
+  disabled in v0, never deleted; the designs remain normative in §§14–16 and
+  `docs/rfd/`, and each deferred item returns as its own packet with its
+  section as the contract. If slice 4 lands above 7k, trigger the model review
+  prescribed by `AGENTS.md`, not a silent deeper cut.
+
 ### DON'T
 
 - DON'T add a resident Ship daemon for an imagined dashboard.

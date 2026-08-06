@@ -221,11 +221,13 @@ cause rather than fixed here:
     baseline: +31 transport packet, +142 box content enforcement (the
     client-check detour netted out when 374655f superseded it). It buys NO
     headroom.
-    Sol's cut order for Franco's decision (still needed — see the retracted
-    headroom claim above): defer Resource fork/restore/backup-integrity; defer `secret set --from .env`; fixed
-    bootstrap owner (Credentials yes, Member CRUD no); defer custom-domain
-    CRUD and webhooks; last resort, defer the operations surface
-    (`version start/stop/run`, `restart`, `ps/logs/export`).
+  - Cut list DECIDED by Franco 2026-08-06, recorded in SPEC §19: defer
+    Resource fork/restore/backup-integrity, `secret set --from .env`,
+    Member CRUD (fixed bootstrap owner, credential issuance stays),
+    custom-domain CRUD, webhooks; the operations surface is KEPT. Deferred
+    means disabled in v0, never deleted; designs stay normative in §§14-16
+    and docs/rfd/. Slice 4 (SQLite Resources per §14.2 on the P8 idmapped
+    shape) is the next packet.
   - Sol's deferred design findings: persist `preview` and a typed readiness
     union in Version records (delete the command-in-string healthcheck
     encoding); runtime ObserveExact/EnsureExecution consolidation;
