@@ -331,8 +331,9 @@ git diff --check
 
 ## NEXT
 
-- Slice-5 itemized estimate (production Go, from §16 minus §19 cuts,
-  measured against what the gateway actually dispatches today):
+- Slice-5 itemized estimate, REISSUED (production Go, from §16 minus §19
+  cuts, measured against what the gateway actually dispatches today; the
+  operations surface is kept per §19 and is not a cut candidate):
   - Operations surface (restart, version start/stop/run, ps, logs,
     operation logs, export --json): ~550-750 (start/stop ride existing
     runtime machinery)
@@ -343,29 +344,26 @@ git diff --check
   - App surface completion (list, limits, guarded remove): ~150-200
   - Box surface (config show/validate/set/unset, repin/forget/list,
     domain set): ~200-300
-  - Total: ~1,450-2,050 on top of 7,506 -> v0-complete lands ~8,950-9,550.
-  Version URLs/access stay behind the wildcard gate (P3) and are not
-  counted. Ceiling decision is Franco's with these numbers.
+  - `box setup` and `box add` productization (today only integration
+    scripts provision a box): ~300-500
+  - Basic SQLite backup per §16's `resource backup <name> --output <file>`
+    (VACUUM INTO under the Resource lock, integrity-verified, atomic
+    client-side publication; Franco decided backup is v0): ~150-250
+  - Total: ~2,000-2,800 on top of 7,506 -> v0-complete lands
+    ~9,500-10,300. Version URLs/access stay behind the wildcard gate (P3)
+    and are not counted. Per Franco: NO ceiling number until this
+    estimate survives the next packet; the eventual review threshold
+    likely sits near 10-10.5k.
 
-From slice 4 (non-blocking, deferred with cause):
+From slice 4, still open (non-blocking, deferred with cause):
 
-- **version.create grant TOCTOU.** Binding grants are validated under
-  short-lived Resource locks released before the operation persists and
-  the Version publishes; a revoke in between leaves a retained Version
-  whose grant was gone at publication. Runtime revalidation refuses the
-  start later, so no wrong serve; belongs with a lock-scope design pass.
 - **resource list is not one locked snapshot.** Unlocked read then locked
   reread; a concurrent remove between them can fail the list.
-- **Gateway resourceError still string-matches two error texts** (no typed
-  sentinels exist for them). Second sighting of the match-on-text class
-  (first: the systemd message match in the transport packet). A third
-  occurrence triggers the recurrence rule: propose a typed gateway error
-  taxonomy in SPEC §19.
-- **Backup packet.** §16 has no backup verb; needs Franco's one-line §16
-  amendment, then its own packet on P8's proven VACUUM INTO.
-- **BUDGET MODEL REVIEW (Franco).** Production 7,487 > 7k ceiling with
-  slice 5 unbuilt; §19's cut decision already prescribes review, not
-  deeper cuts.
+
+Resolved since slice 4 closed: the version.create grant TOCTOU (start-time
+authorization recorded in §14.3/§19; creation checks are advisory) and
+the gateway string-matching entries (typed validation codes and sentinels
+landed with the convergence packet; §19 records the scoped invariant).
 
 
 Open findings from this packet, both non-blocking and both deferred with

@@ -691,19 +691,21 @@ A SQLite Resource owns `data/database.sqlite`. Its binding mounts the Resource's
 SQLite is distinct from a generic volume because Ship may provide integrity
 checks, consistent backup/restore, fork and optional Litestream policy. Those
 operations take the Resource lock and never join a Deployment transaction.
+Backup produces a consistent snapshot via `VACUUM INTO` under the Resource
+lock, integrity-verifies it, and atomically publishes it to the client-side
+output path. Restore, fork and automated remote backup policy remain deferred
+per §19.
 
 ### 14.3 Grants
 
-A Resource must exist and grant the App before Version creation. Starting a
-retained Version revalidates the current grant. The authoritative check of a
-binding's grant is at execution: starting a Version revalidates the current
-grant under the Resource locks held across container create+start; the check
-at version.create is an advisory early refusal so a bad binding fails before a
-build, and a revocation between Version creation and start is not an
-inconsistency, mirroring how secrets are captured at creation but injected at
-start. Revocation affects future executions; existing containers are observed
-and reported until an explicit recreate or reconcile enforces the revoked
-projection.
+Version creation requires the Resource to exist and captures its name and kind
+into the Version record. Creation MAY check the current grant to refuse early
+with a clear cause, but that check is advisory. Every execution start is
+authorized against the current grant under the Resource locks held across
+container create+start. A revocation between Version creation and start is not
+an inconsistency. Revocation affects future executions; existing containers
+are observed and reported until an explicit recreate or reconcile enforces the
+revoked projection.
 
 `resource remove` refuses while any App grant exists. `app remove` never removes
 independently named Resources.
@@ -777,6 +779,7 @@ The executable is `ship`. `ship` with no subcommand aliases `ship deploy`.
 - `resource create <volume|sqlite> <name>`
 - `resource list`
 - `resource inspect <name>`
+- `resource backup <name> --output <file>`
 - `resource grant <name> --app <app>` and `revoke`
 - `resource fork <name> <new-name>` for SQLite
 - `resource restore <name>`
@@ -1052,7 +1055,7 @@ records.
 ### Decided by the v0 scope cut (2026-08-06, Franco)
 
 - **Deferred in cut order against the measured budget:** Resource
-  fork/restore/backup-integrity verification (basic SQLite Resource
+  fork/restore/automated remote backup policy (basic SQLite Resource
   create/attach/backup remains in slice 4); `secret set --from .env`; Member
   CRUD (v0 keeps a fixed bootstrap owner; credential issuance stays);
   custom-domain CRUD; webhooks. Cause: production Go is 6,418 lines against
@@ -1078,10 +1081,19 @@ records.
   after three occurrences of the class (a systemd message match in the
   transport packet, two `Contains` cases in the gateway's Resource error
   mapping, and a manifest validation message match in binding validation; the
-  recurrence rule fired). Replacement invariant: refusals carry a
-  machine-readable typed cause end to end; human text is presentation only and
-  is never matched; new code paths that need to distinguish a cause add a typed
-  code, never a substring check.
+  recurrence rule fired). Replacement invariant: refusal causes within Ship's
+  own protocol are typed end to end, and Ship never matches its own human text.
+  Classifying foreign text (third-party libraries, remote command output) is
+  permitted only where no typed form exists, confined to named helpers; new
+  code paths that need to distinguish a Ship cause add a typed code, never a
+  substring check.
+
+### Decided by the v0 backup decision (2026-08-07, Franco)
+
+- **Basic SQLite backup.** Kept in v0 because a durable-data product without
+  any backup path fails its own doctrine. Restore, fork and automated remote
+  backup policy remain deferred. The surface is the `resource backup <name>
+  --output <file>` verb in §16.
 
 ### DON'T
 
