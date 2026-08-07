@@ -331,6 +331,22 @@ git diff --check
 
 ## NEXT
 
+- Slice-5 itemized estimate (production Go, from §16 minus §19 cuts,
+  measured against what the gateway actually dispatches today):
+  - Operations surface (restart, version start/stop/run, ps, logs,
+    operation logs, export --json): ~550-750 (start/stop ride existing
+    runtime machinery)
+  - Secrets core (set via stdin, list, remove; Version capture; container
+    injection, §14.4): ~250-350
+  - Credentials (add/list/revoke plus §15 capability classes in gateway
+    authorization): ~300-450 (the risky one; touches the trust boundary)
+  - App surface completion (list, limits, guarded remove): ~150-200
+  - Box surface (config show/validate/set/unset, repin/forget/list,
+    domain set): ~200-300
+  - Total: ~1,450-2,050 on top of 7,506 -> v0-complete lands ~8,950-9,550.
+  Version URLs/access stay behind the wildcard gate (P3) and are not
+  counted. Ceiling decision is Franco's with these numbers.
+
 From slice 4 (non-blocking, deferred with cause):
 
 - **version.create grant TOCTOU.** Binding grants are validated under
