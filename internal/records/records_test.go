@@ -205,7 +205,7 @@ func TestVersionRoundTripDigestAndImmutableAllocation(t *testing.T) {
 	}
 }
 
-func TestResourceRoundTripAndGrantMutations(t *testing.T) {
+func TestResourceRoundTrip(t *testing.T) {
 	root := t.TempDir()
 	r := testResource()
 	if err := CreateResource(root, r); err != nil {
@@ -217,14 +217,8 @@ func TestResourceRoundTripAndGrantMutations(t *testing.T) {
 	if got, err := LoadResource(root, r.Name); err != nil || !reflect.DeepEqual(got, r) {
 		t.Fatalf("resource = %#v, %v", got, err)
 	}
-	if err := GrantResource(root, r.Name, "a_api"); err != nil {
-		t.Fatal(err)
-	}
-	if err := RevokeResource(root, r.Name, "a_shop"); err != nil {
-		t.Fatal(err)
-	}
 	got, err := LoadResource(root, r.Name)
-	if err != nil || !reflect.DeepEqual(got.Grants, []string{"a_api"}) {
+	if err != nil || !reflect.DeepEqual(got.Grants, r.Grants) {
 		t.Fatalf("grants = %#v, %v", got.Grants, err)
 	}
 	resources, err := ListResources(root)

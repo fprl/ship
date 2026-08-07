@@ -19,6 +19,16 @@ var (
 	ErrResourceInUse          = errors.New("Resource is projected by running containers")
 )
 
+type appNotFoundError struct{ err error }
+
+func (e appNotFoundError) Error() string { return e.err.Error() }
+
+func (e appNotFoundError) Unwrap() error { return e.err }
+
+func (e appNotFoundError) Is(target error) bool {
+	return target == records.ErrAppNotFound || errors.Is(e.err, target)
+}
+
 // ResourceGrantsActiveError names the grants that prevent a human from
 // removing a Resource. The bytes stay intact until every App grant is
 // explicitly revoked.
@@ -49,7 +59,7 @@ func (e *ResourceRunningContainersError) Unwrap() error { return ErrResourceInUs
 func withResourceLock(root, name string, fn func() error) error {
 	id := records.ResourceID(name)
 	if id == "" {
-		return fmt.Errorf("invalid Resource name %q", name)
+		return fmt.Errorf("%w %q", records.ErrInvalidResourceName, name)
 	}
 	lockDir := filepath.Join(root, "locks")
 	if err := os.MkdirAll(lockDir, 0700); err != nil {
@@ -256,6 +266,9 @@ func requireResourceApp(root, appID string) error {
 		return fmt.Errorf("App %q is not valid", appID)
 	}
 	if _, err := records.LoadApp(root, strings.TrimPrefix(appID, "a_")); err != nil {
+		if os.IsNotExist(err) {
+			err = appNotFoundError{err: err}
+		}
 		return fmt.Errorf("App %q not found: %w", appID, err)
 	}
 	return nil

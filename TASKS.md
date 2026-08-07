@@ -1,4 +1,65 @@
-# Current packet: slice 4 — Resources (§14) on the P8 shape
+# Current packet: Resource surface convergence
+
+**Status:** DONE. Full five-script ladder green on the converged surface.
+Production Go recounted at 7,506. The recurrence rule fired mid-packet (a
+third match-on-error-text: gateway classifying a manifest collision by
+message substring) and was answered at the model level: manifest
+validation failures now carry typed codes, the gateway matches codes
+never text, the two older Contains cases got typed sentinels, and SPEC
+§19 records the typed-refusal invariant. §14.3 and §19 record
+Franco-approved start-time Resource authorization, closing the grant
+TOCTOU as a non-defect. Nothing pushed upstream.
+
+**Cause:** missing behaviour plus duplicate authorities, found by external
+review after slice 4 closed (verified against the code). `resource
+inspect` is broken in normal output: the gateway wraps the result as
+`{"resource": ...}` while the CLI expects the record directly, the unit
+test fabricates the CLI's expected shape instead of the gateway's real
+one, and the integration script never exercises `list` or `inspect`, so
+no gate could catch it. Alongside: `resource grant --app` demands the
+internal `a_` ID instead of the public App name, records-level
+grant/revoke helpers have no callers outside tests, and the gateway
+parses `app.toml` through a second reduced manifest model
+(`bindingManifest`) instead of the canonical parser.
+
+**Exit test:** a new integration step runs all six Resource verbs through
+the real CLI against the box, in both normal and `--json` output,
+including `resource grant <name> --app <public-name>`, and every one
+succeeds with correct rendering.
+
+## Work
+
+- [x] One canonical Resource result shape across protocol, gateway and
+  CLI (list and inspect included); unit tests assert the gateway's REAL
+  wire shape, never a fabricated one.
+- [x] Public App names at the Resource boundary: `--app shop` accepted,
+  `a_shop` derived on the box; internal IDs never required of humans.
+- [x] Delete the records-level grant/revoke helpers (test-only callers);
+  workflow keeps the single authority.
+- [x] Replace the gateway's reduced `bindingManifest` re-parse with the
+  canonical manifest parser for the bound commit's `app.toml`.
+- [x] Integration: extend `resources.sh` with the six-verb CLI step per
+  the exit test.
+- [x] NOT in this packet: the grant TOCTOU linearization — that is a
+  model decision; the supervisor proposes the single validation/locking
+  point to Franco before any implementation.
+- [x] Recount production LOC and itemize a slice-5 estimate for the
+  ceiling decision.
+
+## Checks
+
+```sh
+go test ./...
+./integration/vertical-slice.sh
+./integration/rollback-reconcile.sh
+./integration/multi-process.sh
+./integration/resources.sh
+git diff --check
+```
+
+---
+
+# Closed packet: slice 4 — Resources (§14) on the P8 shape
 
 **Status:** DONE. All five integration scripts pass on the proof server
 after every fix wave, ending with the post-deletion run. Four commits:

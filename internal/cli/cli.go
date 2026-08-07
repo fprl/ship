@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -340,41 +339,25 @@ func render(w io.Writer, result client.Result, jsonOutput bool, action string) e
 	return fmt.Errorf("invalid typed result")
 }
 
-type resourceWire struct {
-	ID     string            `json:"id"`
-	Name   string            `json:"name"`
-	Kind   string            `json:"kind"`
-	Policy map[string]string `json:"policy"`
-	Grants []string          `json:"grants"`
-}
-
-type resourceListWire struct {
-	Resources []resourceWire `json:"resources"`
-}
-
 func renderResource(w io.Writer, action string, raw []byte) error {
-	if action == "resource.list" {
-		var result resourceListWire
-		if err := json.Unmarshal(raw, &result); err != nil {
-			return fmt.Errorf("invalid resource.list result: %w", err)
-		}
-		return renderResourceList(w, result.Resources)
-	}
-	var result resourceWire
-	if err := json.Unmarshal(raw, &result); err != nil {
-		return fmt.Errorf("invalid %s result: %w", action, err)
-	}
-	if action == "resource.remove" && result.ID == "" && result.Name != "" {
-		_, err := fmt.Fprintf(w, "removed: %s\n", result.Name)
+	value, err := protocol.DecodeResult(action, raw)
+	if err != nil {
 		return err
 	}
-	if result.ID == "" || result.Name == "" || result.Kind == "" {
+	switch result := value.(type) {
+	case protocol.ResourceListResult:
+		return renderResourceList(w, result.Resources)
+	case protocol.ResourceRemoveResult:
+		_, err := fmt.Fprintf(w, "removed: %s\n", result.Name)
+		return err
+	case protocol.ResourceResult:
+		return renderResourceInspect(w, result)
+	default:
 		return fmt.Errorf("invalid %s result", action)
 	}
-	return renderResourceInspect(w, result)
 }
 
-func renderResourceList(w io.Writer, resources []resourceWire) error {
+func renderResourceList(w io.Writer, resources []protocol.ResourceResult) error {
 	t := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
 	if _, err := fmt.Fprintln(t, "ID\tNAME\tKIND\tGRANTS"); err != nil {
 		return err
@@ -387,7 +370,7 @@ func renderResourceList(w io.Writer, resources []resourceWire) error {
 	return t.Flush()
 }
 
-func renderResourceInspect(w io.Writer, resource resourceWire) error {
+func renderResourceInspect(w io.Writer, resource protocol.ResourceResult) error {
 	if _, err := fmt.Fprintf(w, "id: %s\nname: %s\nkind: %s\n", resource.ID, resource.Name, resource.Kind); err != nil {
 		return err
 	}

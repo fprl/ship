@@ -190,8 +190,8 @@ func TestResourceArgsAreTypedAndValidated(t *testing.T) {
 		{"resource.create", `{"kind":"sqlite","name":"shop-db"}`, &ResourceCreateArgs{}},
 		{"resource.list", `{}`, &ResourceListArgs{}},
 		{"resource.inspect", `{"name":"shop-db"}`, &ResourceInspectArgs{}},
-		{"resource.grant", `{"name":"shop-db","app":"a_shop"}`, &ResourceGrantArgs{}},
-		{"resource.revoke", `{"name":"shop-db","app":"a_shop"}`, &ResourceRevokeArgs{}},
+		{"resource.grant", `{"name":"shop-db","app":"shop"}`, &ResourceGrantArgs{}},
+		{"resource.revoke", `{"name":"shop-db","app":"shop"}`, &ResourceRevokeArgs{}},
 		{"resource.remove", `{"name":"shop-db"}`, &ResourceRemoveArgs{}},
 	} {
 		data := []byte(`{"protocol":1,"request_id":"r1","action":"` + tc.action + `","app":"demo","args":` + tc.args + `,"body_kind":"none","body_bytes":0,"body_sha256":"` + hex.EncodeToString(h[:]) + `","client_version":"test"}` + "\n")
@@ -205,6 +205,13 @@ func TestResourceArgsAreTypedAndValidated(t *testing.T) {
 	}
 	bad := []byte(`{"protocol":1,"request_id":"r1","action":"resource.create","app":"demo","args":{"kind":"disk","name":"shop-db"},"body_kind":"none","body_bytes":0,"body_sha256":"` + hex.EncodeToString(h[:]) + `","client_version":"test"}` + "\n")
 	assertCode(t, bad, CodeProtocolViolation)
+	for _, action := range []string{"resource.grant", "resource.revoke"} {
+		bad = []byte(`{"protocol":1,"request_id":"r1","action":"` + action + `","app":"demo","args":{"name":"shop-db","app":"a_shop"},"body_kind":"none","body_bytes":0,"body_sha256":"` + hex.EncodeToString(h[:]) + `","client_version":"test"}` + "\n")
+		_, _, err := DecodeRequest(bad)
+		if err == nil || !strings.Contains(err.Error(), `public App name "shop"`) {
+			t.Fatalf("%s App ID error = %v", action, err)
+		}
+	}
 }
 
 func TestExtendedAppInspectAndDeploymentResultAreTyped(t *testing.T) {

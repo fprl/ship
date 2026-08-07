@@ -298,7 +298,7 @@ func TestReconcileReportsRevokedBindingAndRetainsRunningExecution(t *testing.T) 
 	if err := records.WriteCurrent(root, target.App, current.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := records.RevokeResource(root, "db", target.App); err != nil {
+	if _, err := RevokeResource(root, "db", target.App); err != nil {
 		t.Fatal(err)
 	}
 	writeBoxConfig(t, "domain = \"box.example\"\n")

@@ -371,7 +371,8 @@ func TestCreateProcessContainerRefusesRevokedBindingBeforePodman(t *testing.T) {
 	if err := records.CreateResource(root, resource); err != nil {
 		t.Fatal(err)
 	}
-	if err := records.RevokeResource(root, "db", "a_slice"); err != nil {
+	resource.Grants = nil
+	if err := records.SaveResource(root, resource); err != nil {
 		t.Fatal(err)
 	}
 	v := testVersion("none")

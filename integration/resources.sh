@@ -261,6 +261,102 @@ resource_remove_while_granted() {
   return 0
 }
 
+run_resource_surface() {
+  local surface_name="resource-surface"
+  local response refusal_status
+
+  if ! response="$("${REPO_ROOT}/dist/ship" resource create sqlite "${surface_name}")" || \
+    [[ -z "${response}" ]] || ! grep -Fq "name: ${surface_name}" <<<"${response}" || \
+    ! grep -Fq "kind: sqlite" <<<"${response}"; then
+    failure "RESOURCE_SURFACE_CREATE_NORMAL_INVALID: normal Resource create rendering was empty or incorrect"
+    return 1
+  fi
+
+  if ! response="$("${REPO_ROOT}/dist/ship" resource list)" || \
+    [[ -z "${response}" ]] || ! grep -Fq "${surface_name}" <<<"${response}"; then
+    failure "RESOURCE_SURFACE_LIST_NORMAL_INVALID: normal Resource list rendering was empty or omitted the created Resource"
+    return 1
+  fi
+
+  if ! response="$("${REPO_ROOT}/dist/ship" resource inspect "${surface_name}")" || \
+    [[ -z "${response}" ]] || ! grep -Fq "name: ${surface_name}" <<<"${response}" || \
+    ! grep -Fq "kind: sqlite" <<<"${response}"; then
+    failure "RESOURCE_SURFACE_INSPECT_NORMAL_INVALID: normal Resource inspect rendering was empty or omitted the name/kind"
+    return 1
+  fi
+
+  if ! response="$("${REPO_ROOT}/dist/ship" resource grant "${surface_name}" --app "${RESOURCE_APP}")" || \
+    [[ -z "${response}" ]] || ! grep -Fq "grant: ${RESOURCE_APP_ID}" <<<"${response}"; then
+    failure "RESOURCE_SURFACE_GRANT_NORMAL_INVALID: normal Resource grant rendering was empty or omitted the granted App"
+    return 1
+  fi
+
+  if response="$("${REPO_ROOT}/dist/ship" resource grant "${surface_name}" --app "${RESOURCE_APP_ID}")"; then
+    refusal_status=0
+  else
+    refusal_status=$?
+  fi
+  if [[ "${refusal_status}" == 0 ]] || \
+    ! grep -Fq 'resource grant/revoke requires public App name "slice", not App ID "a_slice"' <<<"${response}"; then
+    failure "RESOURCE_SURFACE_INTERNAL_APP_ACCEPTED: a_-prefixed --app was not refused with its named cause"
+    return 1
+  fi
+
+  if ! response="$("${REPO_ROOT}/dist/ship" resource revoke "${surface_name}" --app "${RESOURCE_APP}")" || \
+    [[ -z "${response}" ]] || ! grep -Fq "name: ${surface_name}" <<<"${response}"; then
+    failure "RESOURCE_SURFACE_REVOKE_NORMAL_INVALID: normal Resource revoke rendering was empty or incorrect"
+    return 1
+  fi
+
+  if ! response="$("${REPO_ROOT}/dist/ship" resource remove "${surface_name}")" || \
+    [[ -z "${response}" ]] || ! grep -Fq "removed: ${surface_name}" <<<"${response}"; then
+    failure "RESOURCE_SURFACE_REMOVE_NORMAL_INVALID: normal Resource remove rendering was empty or incorrect"
+    return 1
+  fi
+
+  if ! response="$("${REPO_ROOT}/dist/ship" resource create sqlite "${surface_name}" --json)" || \
+    ! jq -e --arg name "${surface_name}" \
+      '.ok == true and .result.id == ("r_" + $name) and .result.name == $name and .result.kind == "sqlite" and (.result.grants | length) == 0' \
+      <<<"${response}" >/dev/null; then
+    failure "RESOURCE_SURFACE_CREATE_JSON_INVALID: JSON Resource create did not return the direct Resource record"
+    return 1
+  fi
+
+  if ! response="$("${REPO_ROOT}/dist/ship" resource list --json)" || \
+    ! jq -e --arg name "${surface_name}" \
+      '.ok == true and ([.result.resources[] | select(.name == $name and .kind == "sqlite")] | length) == 1' \
+      <<<"${response}" >/dev/null; then
+    failure "RESOURCE_SURFACE_LIST_JSON_INVALID: JSON Resource list did not wrap the created Resource"
+    return 1
+  fi
+
+  if ! response="$("${REPO_ROOT}/dist/ship" resource inspect "${surface_name}" --json)" || \
+    ! jq -e --arg name "${surface_name}" \
+      '.ok == true and .result.name == $name and .result.kind == "sqlite"' <<<"${response}" >/dev/null; then
+    failure "RESOURCE_SURFACE_INSPECT_JSON_INVALID: JSON Resource inspect did not return the direct Resource record"
+    return 1
+  fi
+
+  if ! response="$("${REPO_ROOT}/dist/ship" resource grant "${surface_name}" --app "${RESOURCE_APP}" --json)" || \
+    ! jq -e --arg app "${RESOURCE_APP_ID}" \
+      '.ok == true and (.result.grants | index($app)) != null' <<<"${response}" >/dev/null; then
+    failure "RESOURCE_SURFACE_GRANT_JSON_INVALID: JSON Resource grant did not return the direct granted Resource record"
+    return 1
+  fi
+
+  if ! response="$("${REPO_ROOT}/dist/ship" resource revoke "${surface_name}" --app "${RESOURCE_APP}" --json)" || \
+    ! jq -e '.ok == true and (.result.grants | length) == 0' <<<"${response}" >/dev/null; then
+    failure "RESOURCE_SURFACE_REVOKE_JSON_INVALID: JSON Resource revoke did not return the direct ungranted Resource record"
+    return 1
+  fi
+
+  if ! response="$("${REPO_ROOT}/dist/ship" resource remove "${surface_name}" --json)" || \
+    ! jq -e --arg name "${surface_name}" '.ok == true and .result.name == $name' <<<"${response}" >/dev/null; then
+    failure "RESOURCE_SURFACE_REMOVE_JSON_INVALID: JSON Resource remove did not return its canonical result shape"
+    return 1
+  fi
+}
+
 stop_resource_fixture() {
   if ! ssh_proof_script <<'EOF'; then
 podman ps --filter label=ship.managed=true --filter label=ship.app=a_slice -q | xargs -r podman stop
@@ -305,10 +401,14 @@ run_resource() {
     return 1
   fi
 
-  if ! response="$("${REPO_ROOT}/dist/ship" resource grant "${RESOURCE_NAME}" --app "${RESOURCE_APP_ID}" --json)" || \
+  if ! response="$("${REPO_ROOT}/dist/ship" resource grant "${RESOURCE_NAME}" --app "${RESOURCE_APP}" --json)" || \
     ! jq -e --arg app "${RESOURCE_APP_ID}" \
       '.ok == true and (.result.grants | index($app)) != null' <<<"${response}" >/dev/null; then
     failure "RESOURCE_GRANT_INVALID: Resource grant did not name the fixture App"
+    return 1
+  fi
+
+  if ! run_resource_surface; then
     return 1
   fi
 
@@ -422,7 +522,7 @@ TOML
     return 1
   fi
 
-  if ! response="$("${REPO_ROOT}/dist/ship" resource revoke "${RESOURCE_NAME}" --app "${RESOURCE_APP_ID}" --json)" || \
+  if ! response="$("${REPO_ROOT}/dist/ship" resource revoke "${RESOURCE_NAME}" --app "${RESOURCE_APP}" --json)" || \
     ! jq -e ' .ok == true and (.result.grants | length) == 0' <<<"${response}" >/dev/null; then
     failure "RESOURCE_REVOKE_INVALID: Resource revoke did not remove the fixture grant"
     return 1

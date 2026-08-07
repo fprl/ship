@@ -56,32 +56,43 @@ FILES = "shop-files"
 }
 
 func TestParseAppManifestBindingRefusals(t *testing.T) {
-	tests := map[string]string{
-		"unknown key": `app="a"
+	tests := map[string]struct {
+		data    string
+		field   string
+		message string
+		code    FieldErrorCode
+	}{
+		"unknown key": {data: `app="a"
 box="box.example.com"
 [bindings]
-DB = { resource = "db" }`,
-		"invalid environment name": `app="a"
+DB = { resource = "db" }`, field: "bindings.DB.resource", message: "unknown field", code: FieldErrorUnknownKey},
+		"invalid environment name": {data: `app="a"
 box="box.example.com"
 [bindings]
-bad-name="db"`,
-		"vars collision": `app="a"
+bad-name="db"`, field: "bindings.bad-name", message: "invalid environment name", code: FieldErrorInvalidName},
+		"vars collision": {data: `app="a"
 box="box.example.com"
 [vars]
 DB="url"
 [bindings]
-DB="db"`,
+DB="db"`, field: "bindings.DB", message: "collides with a variable of the same name", code: FieldErrorCollision},
 	}
-	for name, data := range tests {
+	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			_, err := ParseAppManifest([]byte(data))
-			if err == nil || !strings.Contains(err.Error(), map[string]string{
-				"unknown key":              "bindings.DB.resource: unknown field",
-				"invalid environment name": "bindings.bad-name: invalid environment name",
-				"vars collision":           "bindings.DB: collides with a variable of the same name",
-			}[name]) {
+			_, err := ParseAppManifest([]byte(test.data))
+			validation, ok := err.(*ValidationError)
+			if !ok {
 				t.Fatalf("error = %v", err)
 			}
+			for _, field := range validation.Errors {
+				if field.Field == test.field {
+					if field.Message != test.message || field.Code != test.code {
+						t.Fatalf("field error = %#v, want message %q and code %q", field, test.message, test.code)
+					}
+					return
+				}
+			}
+			t.Fatalf("missing field error %q in %#v", test.field, validation.Errors)
 		})
 	}
 }

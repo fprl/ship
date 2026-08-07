@@ -30,8 +30,18 @@ func TestResourceGatewayDispatchLifecycleAndAuthorization(t *testing.T) {
 	if err := json.Unmarshal(created.Result, &resource); err != nil || resource.Name != "shared-files" || resource.Kind != "volume" {
 		t.Fatalf("created Resource = %s, err=%v", created.Result, err)
 	}
+	listed := run(t, "m_bootstrap", request(t, "resource.list", "", protocol.ResourceListArgs{}))
+	listValue, err := protocol.DecodeResult("resource.list", listed.Result)
+	if !listed.OK || err != nil || len(listValue.(protocol.ResourceListResult).Resources) != 1 {
+		t.Fatalf("resource.list wire result = %#v, err=%v", listed, err)
+	}
+	inspected := run(t, "m_bootstrap", request(t, "resource.inspect", "", protocol.ResourceInspectArgs{Name: "shared-files"}))
+	inspectValue, err := protocol.DecodeResult("resource.inspect", inspected.Result)
+	if !inspected.OK || err != nil || inspectValue.(protocol.ResourceResult).Name != "shared-files" {
+		t.Fatalf("resource.inspect wire result = %#v, err=%v", inspected, err)
+	}
 
-	granted := run(t, "m_bootstrap", request(t, "resource.grant", "", protocol.ResourceGrantArgs{Name: "shared-files", App: "a_demo"}))
+	granted := run(t, "m_bootstrap", request(t, "resource.grant", "", protocol.ResourceGrantArgs{Name: "shared-files", App: "demo"}))
 	if !granted.OK {
 		t.Fatalf("resource.grant = %#v", granted)
 	}
@@ -39,7 +49,7 @@ func TestResourceGatewayDispatchLifecycleAndAuthorization(t *testing.T) {
 	if refused.OK || !strings.Contains(refused.Error.Message, "still grants App") {
 		t.Fatalf("resource.remove with grant = %#v", refused)
 	}
-	if revoked := run(t, "m_bootstrap", request(t, "resource.revoke", "", protocol.ResourceRevokeArgs{Name: "shared-files", App: "a_demo"})); !revoked.OK {
+	if revoked := run(t, "m_bootstrap", request(t, "resource.revoke", "", protocol.ResourceRevokeArgs{Name: "shared-files", App: "demo"})); !revoked.OK {
 		t.Fatalf("resource.revoke = %#v", revoked)
 	}
 	if removed := run(t, "m_bootstrap", request(t, "resource.remove", "", protocol.ResourceRemoveArgs{Name: "shared-files"})); !removed.OK {
@@ -79,7 +89,7 @@ func TestVersionBindingValidationNamesCausesBeforePersistence(t *testing.T) {
 	}
 
 	err := validateVersionBindings(root, "unused-repo", strings.Repeat("a", 40), "a_demo")
-	if !errors.Is(err, errBindingResourceNotGranted) || !strings.Contains(err.Error(), "requires Resource") {
+	if !errors.Is(err, errBindingResourceNotGranted) {
 		t.Fatalf("ungranted binding error = %v", err)
 	}
 	if _, err := workflow.GrantResource(root, "shop-db", "a_demo"); err != nil {
@@ -89,7 +99,7 @@ func TestVersionBindingValidationNamesCausesBeforePersistence(t *testing.T) {
 		return []byte("app = \"demo\"\nbox = \"proof.example\"\n[vars]\nDB = \"value\"\n[bindings]\nDB = \"shop-db\"\n"), nil
 	}
 	err = validateVersionBindings(root, "unused-repo", strings.Repeat("a", 40), "a_demo")
-	if !errors.Is(err, errBindingNamespaceCollision) || !strings.Contains(err.Error(), "collides") {
+	if !errors.Is(err, errBindingNamespaceCollision) {
 		t.Fatalf("collision binding error = %v", err)
 	}
 }

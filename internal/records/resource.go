@@ -18,6 +18,8 @@ type Resource struct {
 	Grants []string          `json:"grants"`
 }
 
+var ErrInvalidResourceName = errors.New("invalid Resource name")
+
 func ResourceID(name string) string {
 	if !validSlug(name) {
 		return ""
@@ -61,7 +63,7 @@ func resourcePath(root, name string) string {
 func LoadResource(root, name string) (Resource, error) {
 	var r Resource
 	if !validSlug(name) {
-		return r, fmt.Errorf("invalid Resource name %q", name)
+		return r, fmt.Errorf("%w %q", ErrInvalidResourceName, name)
 	}
 	err := readRecord(resourcePath(root, name), &r, func() error { return validateResource(r) })
 	if os.IsNotExist(err) {
@@ -137,38 +139,4 @@ func SaveResource(root string, r Resource) error {
 		return err
 	}
 	return WriteMutableRef(resourcePath(root, r.Name), data)
-}
-
-func GrantResource(root, name, appID string) error {
-	r, err := LoadResource(root, name)
-	if err != nil {
-		return err
-	}
-	if _, err := validateID(appID, "a_"); err != nil {
-		return err
-	}
-	for _, grant := range r.Grants {
-		if grant == appID {
-			return fmt.Errorf("Resource %s already grants App %s", name, appID)
-		}
-	}
-	r.Grants = append(r.Grants, appID)
-	return SaveResource(root, r)
-}
-
-func RevokeResource(root, name, appID string) error {
-	r, err := LoadResource(root, name)
-	if err != nil {
-		return err
-	}
-	if _, err := validateID(appID, "a_"); err != nil {
-		return err
-	}
-	for i, grant := range r.Grants {
-		if grant == appID {
-			r.Grants = append(r.Grants[:i], r.Grants[i+1:]...)
-			return SaveResource(root, r)
-		}
-	}
-	return fmt.Errorf("Resource %s does not grant App %s", name, appID)
 }

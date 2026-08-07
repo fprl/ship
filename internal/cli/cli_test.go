@@ -215,8 +215,8 @@ func TestResourceCommandInfoCoversAllVerbs(t *testing.T) {
 	c := CLI{Resource: ResourceCommand{
 		Create:  ResourceCreateCommand{Kind: "sqlite", Name: "db"},
 		Inspect: ResourceInspectCommand{Name: "db"},
-		Grant:   ResourceGrantCommand{Name: "db", App: "a_shop"},
-		Revoke:  ResourceRevokeCommand{Name: "db", App: "a_shop"},
+		Grant:   ResourceGrantCommand{Name: "db", App: "shop"},
+		Revoke:  ResourceRevokeCommand{Name: "db", App: "shop"},
 		Remove:  ResourceRemoveCommand{Name: "db"},
 	}}
 	cases := []struct {
@@ -227,8 +227,8 @@ func TestResourceCommandInfoCoversAllVerbs(t *testing.T) {
 		{"resource create", "resource.create", protocol.ResourceCreateArgs{Kind: "sqlite", Name: "db"}},
 		{"resource list", "resource.list", protocol.ResourceListArgs{}},
 		{"resource inspect", "resource.inspect", protocol.ResourceInspectArgs{Name: "db"}},
-		{"resource grant", "resource.grant", protocol.ResourceGrantArgs{Name: "db", App: "a_shop"}},
-		{"resource revoke", "resource.revoke", protocol.ResourceRevokeArgs{Name: "db", App: "a_shop"}},
+		{"resource grant", "resource.grant", protocol.ResourceGrantArgs{Name: "db", App: "shop"}},
+		{"resource revoke", "resource.revoke", protocol.ResourceRevokeArgs{Name: "db", App: "shop"}},
 		{"resource remove", "resource.remove", protocol.ResourceRemoveArgs{Name: "db"}},
 	}
 	for _, tc := range cases {
@@ -240,8 +240,7 @@ func TestResourceCommandInfoCoversAllVerbs(t *testing.T) {
 }
 
 func TestRenderResourceListAndInspect(t *testing.T) {
-	result := client.Result{Response: protocol.Response{Protocol: protocol.Version, RequestID: "r", OK: true}}
-	result.Response.Result, _ = json.Marshal(resourceListWire{Resources: []resourceWire{{ID: "r_db", Name: "db", Kind: "sqlite", Grants: []string{"a_shop"}}}})
+	result := gatewayWireResult(t, protocol.ResourceListResult{Resources: []protocol.ResourceResult{{ID: "r_db", Name: "db", Kind: "sqlite", Grants: []string{"a_shop"}}}})
 	var out bytes.Buffer
 	if err := render(&out, result, false, "resource.list"); err != nil {
 		t.Fatal(err)
@@ -250,13 +249,26 @@ func TestRenderResourceListAndInspect(t *testing.T) {
 		t.Fatalf("resource list = %q", got)
 	}
 	out.Reset()
-	result.Response.Result, _ = json.Marshal(resourceWire{ID: "r_db", Name: "db", Kind: "sqlite", Policy: map[string]string{"z": "2", "a": "1"}, Grants: []string{"a_shop"}})
+	result = gatewayWireResult(t, protocol.ResourceResult{ID: "r_db", Name: "db", Kind: "sqlite", Policy: map[string]string{"z": "2", "a": "1"}, Grants: []string{"a_shop"}})
 	if err := render(&out, result, false, "resource.inspect"); err != nil {
 		t.Fatal(err)
 	}
 	if got := out.String(); !strings.Contains(got, "kind: sqlite") || !strings.Contains(got, "policy: a=1\npolicy: z=2") || !strings.Contains(got, "grant: a_shop") {
 		t.Fatalf("resource inspect = %q", got)
 	}
+}
+
+func gatewayWireResult(t *testing.T, value any) client.Result {
+	t.Helper()
+	var wire bytes.Buffer
+	if err := protocol.EncodeResponse(&wire, protocol.NewResult("r", value)); err != nil {
+		t.Fatal(err)
+	}
+	response, err := protocol.DecodeResponse(bytes.TrimSpace(wire.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return client.Result{Response: response}
 }
 
 func fakeSSH(t *testing.T, response string) string {

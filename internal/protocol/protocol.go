@@ -213,6 +213,20 @@ type DeploymentListResult struct {
 	Deployments []DeploymentSummary `json:"deployments"`
 }
 
+type ResourceResult struct {
+	ID     string            `json:"id"`
+	Name   string            `json:"name"`
+	Kind   string            `json:"kind"`
+	Policy map[string]string `json:"policy"`
+	Grants []string          `json:"grants"`
+}
+type ResourceListResult struct {
+	Resources []ResourceResult `json:"resources"`
+}
+type ResourceRemoveResult struct {
+	Name string `json:"name"`
+}
+
 type VersionCreateResult struct {
 	Operation string `json:"operation"`
 }
@@ -340,6 +354,24 @@ func DecodeResult(action string, result json.RawMessage) (any, error) {
 			return nil, errors.New("invalid deployment.list result")
 		}
 		return value, nil
+	case "resource.create", "resource.inspect", "resource.grant", "resource.revoke":
+		var value ResourceResult
+		if err := decode(&value); err != nil || value.ID == "" || value.Name == "" || value.Kind == "" {
+			return nil, fmt.Errorf("invalid %s result", action)
+		}
+		return value, nil
+	case "resource.list":
+		var value ResourceListResult
+		if err := decode(&value); err != nil {
+			return nil, errors.New("invalid resource.list result")
+		}
+		return value, nil
+	case "resource.remove":
+		var value ResourceRemoveResult
+		if err := decode(&value); err != nil || value.Name == "" {
+			return nil, errors.New("invalid resource.remove result")
+		}
+		return value, nil
 	default:
 		return nil, errors.New("unsupported action result")
 	}
@@ -458,8 +490,14 @@ func (r *Request) DecodeArgs() error {
 		}
 		return nil
 	}
-	validAppID := func(id string) bool {
-		return strings.HasPrefix(id, "a_") && namePattern.MatchString(strings.TrimPrefix(id, "a_"))
+	validPublicAppName := func(name string) error {
+		if strings.HasPrefix(name, "a_") {
+			return protocolError("resource grant/revoke requires public App name %q, not App ID %q", strings.TrimPrefix(name, "a_"), name)
+		}
+		if !namePattern.MatchString(name) {
+			return protocolError("resource grant/revoke requires a public App name")
+		}
+		return nil
 	}
 	switch args := target.(type) {
 	case *ResourceCreateArgs:
@@ -477,15 +515,15 @@ func (r *Request) DecodeArgs() error {
 		if err := validateResourceName(args.Name); err != nil {
 			return err
 		}
-		if !validAppID(args.App) {
-			return protocolError("resource grant requires a valid App ID")
+		if err := validPublicAppName(args.App); err != nil {
+			return err
 		}
 	case *ResourceRevokeArgs:
 		if err := validateResourceName(args.Name); err != nil {
 			return err
 		}
-		if !validAppID(args.App) {
-			return protocolError("resource revoke requires a valid App ID")
+		if err := validPublicAppName(args.App); err != nil {
+			return err
 		}
 	case *ResourceRemoveArgs:
 		if err := validateResourceName(args.Name); err != nil {

@@ -12,12 +12,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"time"
 
-	"github.com/pelletier/go-toml/v2"
+	"ship/internal/manifest"
 	"ship/internal/protocol"
 	"ship/internal/records"
 	"ship/internal/runtime"
@@ -190,34 +189,28 @@ func dispatch(root string, member records.Member, req protocol.Request) protocol
 		if err != nil {
 			return resourceError(req.RequestID, "list Resources", err)
 		}
-		return protocol.NewResult(req.RequestID, struct {
-			Resources []records.Resource `json:"resources"`
-		}{Resources: resources})
+		return protocol.NewResult(req.RequestID, protocol.ResourceListResult{Resources: resourceResults(resources)})
 	case "resource.inspect":
 		args := req.TypedArgs().(*protocol.ResourceInspectArgs)
 		resource, err := workflow.InspectResource(root, args.Name)
 		if err != nil {
 			return resourceError(req.RequestID, "inspect Resource", err)
 		}
-		return protocol.NewResult(req.RequestID, struct {
-			Resource records.Resource `json:"resource"`
-		}{Resource: resource})
+		return protocol.NewResult(req.RequestID, resourceResult(resource))
 	case "resource.grant":
 		args := req.TypedArgs().(*protocol.ResourceGrantArgs)
-		resource, err := workflow.GrantResource(root, args.Name, args.App)
+		resource, err := workflow.GrantResource(root, args.Name, records.AppID(args.App))
 		return resourceResponse(req.RequestID, "grant Resource", resource, err)
 	case "resource.revoke":
 		args := req.TypedArgs().(*protocol.ResourceRevokeArgs)
-		resource, err := workflow.RevokeResource(root, args.Name, args.App)
+		resource, err := workflow.RevokeResource(root, args.Name, records.AppID(args.App))
 		return resourceResponse(req.RequestID, "revoke Resource", resource, err)
 	case "resource.remove":
 		args := req.TypedArgs().(*protocol.ResourceRemoveArgs)
 		if err := workflow.RemoveResource(root, args.Name); err != nil {
 			return resourceError(req.RequestID, "remove Resource", err)
 		}
-		return protocol.NewResult(req.RequestID, struct {
-			Name string `json:"name"`
-		}{Name: args.Name})
+		return protocol.NewResult(req.RequestID, protocol.ResourceRemoveResult{Name: args.Name})
 	default:
 		return failure(req.RequestID, protocol.CodeUnsupported, "action is not supported")
 	}
@@ -227,7 +220,19 @@ func resourceResponse(requestID, operation string, resource records.Resource, er
 	if err != nil {
 		return resourceError(requestID, operation, err)
 	}
-	return protocol.NewResult(requestID, resource)
+	return protocol.NewResult(requestID, resourceResult(resource))
+}
+
+func resourceResult(resource records.Resource) protocol.ResourceResult {
+	return protocol.ResourceResult{ID: resource.ID, Name: resource.Name, Kind: resource.Kind, Policy: resource.Policy, Grants: resource.Grants}
+}
+
+func resourceResults(resources []records.Resource) []protocol.ResourceResult {
+	result := make([]protocol.ResourceResult, len(resources))
+	for i, resource := range resources {
+		result[i] = resourceResult(resource)
+	}
+	return result
 }
 
 func resourceError(requestID, operation string, err error) protocol.Response {
@@ -246,9 +251,9 @@ func resourceError(requestID, operation string, err error) protocol.Response {
 		code, message = protocol.CodeProtocolViolation, err.Error()
 	case errors.Is(err, workflow.ErrResourceInUse):
 		code, message = protocol.CodeProtocolViolation, err.Error()
-	case strings.Contains(err.Error(), "invalid Resource name"):
+	case errors.Is(err, records.ErrInvalidResourceName):
 		code, message = protocol.CodeInvalidName, err.Error()
-	case strings.Contains(err.Error(), "not found") && strings.Contains(err.Error(), "App"):
+	case errors.Is(err, records.ErrAppNotFound):
 		code, message = protocol.CodeNotFound, err.Error()
 	}
 	return failure(requestID, code, message)
@@ -415,8 +420,6 @@ func createVersion(root string, member records.Member, req protocol.Request, arg
 	return response
 }
 
-var versionEnvironmentName = regexp.MustCompile(`^[A-Z_][A-Z0-9_]*$`)
-
 var (
 	errBindingResourceNotFound   = errors.New("Version binding Resource not found")
 	errBindingResourceNotGranted = errors.New("Version binding Resource is not granted")
@@ -445,31 +448,31 @@ func (e *bindingRefusalError) Error() string {
 
 func (e *bindingRefusalError) Unwrap() error { return e.cause }
 
-type bindingManifest struct {
-	Vars     map[string]string `toml:"vars"`
-	Bindings map[string]string `toml:"bindings"`
-}
-
 func validateVersionBindings(root, repo, commit, appID string) error {
 	data, err := version.GitRun(context.Background(), repo, nil, nil, "show", commit+":app.toml")
 	if err != nil {
 		return fmt.Errorf("read app.toml from commit: %w", err)
 	}
-	var manifest bindingManifest
-	if err := toml.Unmarshal(data, &manifest); err != nil {
+	parsed, err := manifest.ParseAppManifest(data)
+	if err != nil {
+		var validation *manifest.ValidationError
+		if errors.As(err, &validation) {
+			for _, field := range validation.Errors {
+				if strings.HasPrefix(field.Field, "bindings.") && field.Code == manifest.FieldErrorCollision {
+					return &bindingRefusalError{binding: strings.TrimPrefix(field.Field, "bindings."), cause: errBindingNamespaceCollision}
+				}
+			}
+		}
 		return fmt.Errorf("parse app.toml Resource bindings: %w", err)
 	}
-	keys := make([]string, 0, len(manifest.Bindings))
-	for key := range manifest.Bindings {
-		keys = append(keys, key)
+	keys := make([]string, 0, len(parsed.Bindings))
+	for binding := range parsed.Bindings {
+		keys = append(keys, binding)
 	}
 	sort.Strings(keys)
 	for _, binding := range keys {
-		resourceName := manifest.Bindings[binding]
-		if _, exists := manifest.Vars[binding]; exists {
-			return &bindingRefusalError{binding: binding, resource: resourceName, app: appID, cause: errBindingNamespaceCollision}
-		}
-		if !versionEnvironmentName.MatchString(binding) || records.ResourceID(resourceName) == "" {
+		resourceName := parsed.Bindings[binding]
+		if records.ResourceID(resourceName) == "" {
 			return fmt.Errorf("version.create refused: binding %q must use an environment name and name a lowercase Resource", binding)
 		}
 		resource, err := workflow.InspectResource(root, resourceName)

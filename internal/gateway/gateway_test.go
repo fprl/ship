@@ -365,7 +365,7 @@ func versionCreateFixture(t *testing.T) (root, commit, sourceRequest string) {
 			t.Fatal(err)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(scratch, "app.toml"), []byte("app = \"demo\"\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(scratch, "app.toml"), []byte("app = \"demo\"\nbox = \"proof.example\"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := exec.Command("git", "-C", scratch, "add", "app.toml").Run(); err != nil {

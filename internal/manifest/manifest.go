@@ -83,9 +83,18 @@ type BoxConfig struct {
 type FieldError struct {
 	Field   string
 	Message string
+	Code    FieldErrorCode
 }
 
 func (e FieldError) Error() string { return e.Field + ": " + e.Message }
+
+type FieldErrorCode string
+
+const (
+	FieldErrorUnknownKey  FieldErrorCode = "unknown-key"
+	FieldErrorInvalidName FieldErrorCode = "invalid-name"
+	FieldErrorCollision   FieldErrorCode = "collision"
+)
 
 type ValidationError struct{ Errors []FieldError }
 
@@ -223,7 +232,12 @@ func ParseBoxConfig(data []byte) (BoxConfig, error) {
 
 type validator struct{ errors []FieldError }
 
-func (v *validator) add(field, msg string) { v.errors = append(v.errors, FieldError{field, msg}) }
+func (v *validator) add(field, msg string) {
+	v.errors = append(v.errors, FieldError{Field: field, Message: msg})
+}
+func (v *validator) addCode(field, msg string, code FieldErrorCode) {
+	v.errors = append(v.errors, FieldError{Field: field, Message: msg, Code: code})
+}
 func (v *validator) err() error {
 	if len(v.errors) == 0 {
 		return nil
@@ -235,7 +249,7 @@ func (v *validator) err() error {
 func checkTop(raw map[string]any, known map[string]bool, v *validator) {
 	for k := range raw {
 		if !known[k] {
-			v.add(k, "unknown field")
+			v.addCode(k, "unknown field", FieldErrorUnknownKey)
 		}
 	}
 	for _, k := range []string{"webhook", "version_urls", "backup"} {
@@ -253,7 +267,7 @@ func parseRetention(x any, c *BoxConfig, v *validator) {
 	}
 	for k := range m {
 		if k != "versions" && k != "parents_for" {
-			v.add("retention."+k, "unknown field")
+			v.addCode("retention."+k, "unknown field", FieldErrorUnknownKey)
 		}
 	}
 	if x, ok := m["versions"]; ok {
@@ -310,7 +324,7 @@ func parseProcesses(x any, v *validator) []Process {
 
 func parseProcessEntry(name string, x any, p *Process, v *validator) {
 	if !slugRE.MatchString(name) {
-		v.add("processes."+name, "process name must be a lowercase slug")
+		v.addCode("processes."+name, "process name must be a lowercase slug", FieldErrorInvalidName)
 	}
 	entry, ok := x.(map[string]any)
 	if !ok {
@@ -320,7 +334,7 @@ func parseProcessEntry(name string, x any, p *Process, v *validator) {
 	base := "processes." + name
 	for k := range entry {
 		if k != "command" && k != "port" && k != "limits" && k != "healthcheck" && k != "preview" {
-			v.add(base+"."+k, "unknown field")
+			v.addCode(base+"."+k, "unknown field", FieldErrorUnknownKey)
 		}
 	}
 	if _, ok := entry["preview"]; ok {
@@ -392,7 +406,7 @@ func parseLimits(x any, field string, v *validator) *Limits {
 	l := &Limits{}
 	for k := range m {
 		if k != "memory" && k != "cpu" {
-			v.add(field+"."+k, "unknown field")
+			v.addCode(field+"."+k, "unknown field", FieldErrorUnknownKey)
 		}
 	}
 	if x, ok := m["memory"]; ok {
@@ -421,7 +435,7 @@ func parseHealthcheck(x any, field string, v *validator) *Healthcheck {
 	h := &Healthcheck{}
 	for k := range m {
 		if k != "http" && k != "command" {
-			v.add(field+"."+k, "unknown field")
+			v.addCode(field+"."+k, "unknown field", FieldErrorUnknownKey)
 		}
 	}
 	_, hasHTTP := m["http"]
@@ -461,7 +475,7 @@ func parseRoutes(x any, processNames map[string]bool, v *validator) []Route {
 	routes := make([]Route, 0, len(keys))
 	for _, name := range keys {
 		if !slugRE.MatchString(name) {
-			v.add("routes."+name, "route name must be a lowercase slug")
+			v.addCode("routes."+name, "route name must be a lowercase slug", FieldErrorInvalidName)
 		}
 		entry, ok := m[name].(map[string]any)
 		if !ok {
@@ -471,7 +485,7 @@ func parseRoutes(x any, processNames map[string]bool, v *validator) []Route {
 		base := "routes." + name
 		for field := range entry {
 			if field != "process" && field != "hosts" && field != "paths" {
-				v.add(base+"."+field, "unknown field")
+				v.addCode(base+"."+field, "unknown field", FieldErrorUnknownKey)
 			}
 		}
 		process := stringValue(entry["process"], base+".process", v)
@@ -564,7 +578,7 @@ func parseVars(x any, out map[string]string, v *validator) {
 	}
 	for k, x := range m {
 		if !varRE.MatchString(k) {
-			v.add("vars."+k, "invalid environment name")
+			v.addCode("vars."+k, "invalid environment name", FieldErrorInvalidName)
 		}
 		s := stringValue(x, "vars."+k, v)
 		if s == "@secret" {
@@ -585,11 +599,11 @@ func parseBindings(x any, out, vars map[string]string, v *validator) {
 	}
 	for k, x := range m {
 		if !varRE.MatchString(k) {
-			v.add("bindings."+k, "invalid environment name")
+			v.addCode("bindings."+k, "invalid environment name", FieldErrorInvalidName)
 		}
 		if entry, ok := x.(map[string]any); ok {
 			for field := range entry {
-				v.add("bindings."+k+"."+field, "unknown field")
+				v.addCode("bindings."+k+"."+field, "unknown field", FieldErrorUnknownKey)
 			}
 		}
 		resource := stringValue(x, "bindings."+k, v)
@@ -597,7 +611,7 @@ func parseBindings(x any, out, vars map[string]string, v *validator) {
 			v.add("bindings."+k, "duplicate binding")
 		}
 		if _, exists := vars[k]; exists {
-			v.add("bindings."+k, "collides with a variable of the same name")
+			v.addCode("bindings."+k, "collides with a variable of the same name", FieldErrorCollision)
 		}
 		out[k] = resource
 	}
@@ -611,7 +625,7 @@ func parseEdge(x any, c *BoxConfig, v *validator) {
 	}
 	for k := range m {
 		if k != "admin_socket" {
-			v.add("edge."+k, "unknown field")
+			v.addCode("edge."+k, "unknown field", FieldErrorUnknownKey)
 		}
 	}
 	if x, ok := m["admin_socket"]; ok {

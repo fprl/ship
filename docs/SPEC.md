@@ -695,9 +695,15 @@ operations take the Resource lock and never join a Deployment transaction.
 ### 14.3 Grants
 
 A Resource must exist and grant the App before Version creation. Starting a
-retained Version revalidates the current grant. Revocation affects future
-executions; existing containers are observed and reported until an explicit
-recreate or reconcile enforces the revoked projection.
+retained Version revalidates the current grant. The authoritative check of a
+binding's grant is at execution: starting a Version revalidates the current
+grant under the Resource locks held across container create+start; the check
+at version.create is an advisory early refusal so a bad binding fails before a
+build, and a revocation between Version creation and start is not an
+inconsistency, mirroring how secrets are captured at creation but injected at
+start. Revocation affects future executions; existing containers are observed
+and reported until an explicit recreate or reconcile enforces the revoked
+projection.
 
 `resource remove` refuses while any App grant exists. `app remove` never removes
 independently named Resources.
@@ -1059,6 +1065,23 @@ records.
   `docs/rfd/`, and each deferred item returns as its own packet with its
   section as the contract. If slice 4 lands above 7k, trigger the model review
   prescribed by `AGENTS.md`, not a silent deeper cut.
+
+### Decided by the authorization and refusal-cause review (2026-08-07, Franco)
+
+- **Start-time Resource authorization.** Creation-time-only validation is
+  rejected because grants are revocable at any moment, so a birth-valid
+  Version record proves nothing at start; linearizing at creation would add
+  lock ordering across validation-to-publication while still requiring the
+  start check. Replacement invariant: execution authority is checked at start
+  under the Resource locks; creation checks are advisory UX.
+- **Typed refusal causes.** Matching on human error-message text is rejected
+  after three occurrences of the class (a systemd message match in the
+  transport packet, two `Contains` cases in the gateway's Resource error
+  mapping, and a manifest validation message match in binding validation; the
+  recurrence rule fired). Replacement invariant: refusals carry a
+  machine-readable typed cause end to end; human text is presentation only and
+  is never matched; new code paths that need to distinguish a cause add a typed
+  code, never a substring check.
 
 ### DON'T
 
